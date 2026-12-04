@@ -25,7 +25,7 @@ npx expo start         # QR을 폰의 Expo Go로 찍기
 - 설정에서 서버 주소를 **비워 두면 가짜 데이터 모드**: 서버 없이 폰 안에서만 동작 (화면 개발·시연 연습용)
 - 보드 서버는 노트북의 SSH 터널을 거쳐 붙는다: 폰 → `http://노트북IP:5050` → SSH 터널 → 보드 `server/app.py`
 - 형식은 `docs/interface.md` v0.2.1 (3절 `POST /api/scan`, 3-1절 `/api/health`·`/api/events`)
-- 사진은 올리기 전에 긴 변 1600px JPEG로 줄인다 (`expo-image-manipulator`). 원래 파일 이름은 남긴다
+- 사진은 올리기 전에 긴 변 2000px JPEG로 줄인다 (`expo-image-manipulator`). 폰 사진은 안내문이 화면 일부만 차지해서 너무 줄이면 OCR 글자가 작아지므로 여유를 둔다. 원래 파일 이름은 남긴다
 
 ## 테스트
 

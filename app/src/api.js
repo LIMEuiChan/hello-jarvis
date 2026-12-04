@@ -7,7 +7,7 @@ import { needsCheck } from './utils';
 
 // 올리기 전에 긴 변을 이 크기로 줄인다. OCR은 어차피 작게 줄여서 보고(글자 찾기 640),
 // 폰 원본 사진(4000px, 수 MB)을 그대로 보내면 느리고 서버 40MB 제한에 걸릴 수 있다
-const MAX_SIDE = 1600;
+const MAX_SIDE = 2000; // 의람이 설명대로 폰 사진은 안내문이 화면 일부만 차지해서, 너무 줄이면 글자가 작아져 OCR이 틀려. 그래서 여유를 둠
 
 const KEY_URL = 'hj.serverUrl';
 const KEY_LOCAL = 'hj.localItems';
