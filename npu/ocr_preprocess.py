@@ -211,19 +211,27 @@ def _order_points(pts):
 def reading_order(quads):
     """위→아래, 같은 줄이면 왼쪽→오른쪽 (docs/interface.md 1절).
 
-    윗변 y가 줄 높이의 절반 안에서 비슷하면 같은 줄로 본다.
+    사진이 기울면 줄도 비스듬해서 상자의 가장 높은 점으로 정렬하면 긴 줄이 위 줄보다 앞선다.
+    그래서 긴 줄들의 윗변 기울기(중앙값)만큼 좌표를 되돌린 뒤, 상자 가운데 높이로 정렬한다.
+    가운데 높이가 줄 두께의 절반 안에서 비슷하면 같은 줄로 본다.
     """
     if not quads:
         return []
-    heights = sorted(float(q[:, 1].max() - q[:, 1].min()) for q in quads)
-    tol = max(heights[len(heights) // 2] * 0.5, 5)
+    q = np.asarray(quads, dtype=np.float32)
+    top = q[:, 1] - q[:, 0]
+    widths = np.linalg.norm(top, axis=1)
+    angle = float(np.median(np.arctan2(top[:, 1], top[:, 0])[widths >= np.median(widths)]))
+    center = q.mean(axis=1)
+    ys = -np.sin(angle) * center[:, 0] + np.cos(angle) * center[:, 1]
+    xs = np.cos(angle) * center[:, 0] + np.sin(angle) * center[:, 1]
+    tol = max(float(np.median(np.linalg.norm(q[:, 3] - q[:, 0], axis=1))) * 0.5, 5)
     rows = []
-    for q in sorted(quads, key=lambda q: q[:, 1].min()):
-        if rows and abs(q[:, 1].min() - rows[-1][0][:, 1].min()) <= tol:
-            rows[-1].append(q)
+    for i in np.argsort(ys):
+        if rows and abs(ys[i] - ys[rows[-1][0]]) <= tol:
+            rows[-1].append(i)
         else:
-            rows.append([q])
-    return [q for row in rows for q in sorted(row, key=lambda q: q[:, 0].min())]
+            rows.append([i])
+    return [quads[i] for row in rows for i in sorted(row, key=lambda i: xs[i])]
 
 
 def quad_to_box(quad):
