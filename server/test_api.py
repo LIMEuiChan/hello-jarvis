@@ -40,7 +40,10 @@ events = r.json["results"]
 check("후보가 나옴 (응답 이름은 results)", len(events) > 0)
 check("두 사진의 같은 항목은 하나로 합침", all(len(e["photos"]) == 2 for e in events)
       and len({(e["title"], e["date"]) for e in events}) == len(events))
-check("날짜순 정렬", [e["date"] for e in events] == sorted(e["date"] for e in events))
+only_events = [e for e in events if e["type"] == "event"]
+check("일정은 날짜순, 할 일은 그 뒤 (할 일은 날짜가 없을 수 있음)",
+      [e["date"] for e in only_events] == sorted(e["date"] for e in only_events)
+      and all(e["type"] == "todo" for e in events[len(only_events):]))
 check("확신도 낮으면 '맞나요?' 표시", any(e["needs_check"] for e in events))
 check("OCR 처리 시간(ms) 기록", "ocr_ms" in r.json["photos"][0])
 check("photo는 원래 파일 이름", [p["photo"] for p in r.json["photos"]] == ["a.jpg", "b.jpg"]
