@@ -1,52 +1,149 @@
 # npu/ — 팀원 A: OCR을 보드 NPU에서 돌리기
 
-## 목표
+`ocr(image_path)` 하나를 만든다. 출력 형식은 `docs/interface.md` 1절.
+서버는 `OCR_BACKEND=npu`로 켜면 `ocr_npu.py`를, 아니면 `ocr_fake.py`(가짜 데이터)를 쓴다.
 
-`ocr(image)` 함수 하나. 출력 형식은 `docs/interface.md`.
-그전까지 B는 `ocr_fake.py`(가짜 데이터)로 개발하니까 A는 기다리게 할 걱정 없이 진행하면 된다.
+| 파일 | 하는 일 |
+|---|---|
+| `ocr_npu.py` | 진짜 `ocr()`. 보드 NPU에서 det → rec |
+| `ocr_preprocess.py` | 자르기·크기 맞추기·det 후처리·CTC 디코딩. `dx_engine` 없이 돌아서 PC 변환 스크립트와 같이 쓴다 |
+| `ocr_fake.py` | 가짜 `ocr()`. 파일 이름으로 한 단(기본) / 두 단(`two_col`) / 표 있는 안내문(`table`) / 빈 결과(`blank`)를 고른다 |
+| `convert/` | 한국어 rec 모델을 `.dxnn`으로 만드는 스크립트 (PC/WSL) |
 
 ## OCR은 모델 2개가 이어 달리기를 한다
 
 ```
-사진 ──▶ [글자 찾기 det] ──글자 줄 위치들──▶ 줄마다 잘라서 ──▶ [글자 읽기 rec] ──▶ "12월 4일(금) ..."
+사진 ─▶ [글자 찾기 det] ─▶ 글자 줄 사각형들 ─▶ 줄마다 잘라 펴기 ─▶ [글자 읽기 rec] ─▶ "1. 일시: 12. 11.(금) 09:00-15:00"
+         DEEPX 변환 모델 그대로                  (긴 줄은 나눠서)       한국어 모델을 직접 변환
 ```
 
-- **글자 찾기(det)**: 언어와 상관없이 "여기 글자가 있다"만 찾는다
-- **글자 읽기(rec)**: 언어별 모델이 따로 있다. **한국어는 `korean_PP-OCRv5_mobile_rec`**
+- det는 언어와 상관없이 "여기 글자가 있다"만 찾는다. DEEPX가 변환해 둔 PP-OCRv5 det(960×960)를 그대로 쓴다
+- rec는 언어마다 모델이 따로 있다. DEEPX 예제의 rec 사전(18383자)에는 한글이 '오', '으' 두 글자뿐이라
+  `korean_PP-OCRv5_mobile_rec`(Apache-2.0, 사전 11945자 중 한글 11172자)를 직접 변환했다
+- rec 입력은 높이 48에 폭이 120 / 240 / 480 / 720 중 하나다. 줄의 가로/세로 비율로 고르고,
+  비율이 15를 넘는 긴 줄은 글자 사이에서 잘라 나눠 읽는다 (#11)
+- 정규화는 컴파일할 때 NPU 안으로 들어가서, 두 모델 모두 입력이 `uint8` NHWC다
 
-## 출발점: DEEPX 공식 OCR 예제
+## 보드에서 쓰기
 
-DEEPX가 PaddleOCR(PP-OCRv5)를 DX-M1 NPU에서 돌린 예제를 공개해 두었다.
+### 1. 파이썬 환경 (#9)
 
-- 저장소: `DEEPX-AI/dx-all-suite` → `dx-agent-dev-showcase/paddleocr-video-ocr/` (한국어 설명 `README-ko.md` 있음)
-- `fork_setup_models.sh`가 **이미 변환된 .dxnn 모델**(det, cls, rec)을 받아 준다
-- ⚠️ 예제의 rec는 중국어·영어용일 가능성이 높다 → **한글은 못 읽을 수 있음** (1일차에 꼭 확인)
-- ⚠️ 예제 측정 환경은 x86 PC + 런타임 3.3.2. 우리 보드는 aarch64 + 런타임 3.4.2 → 그대로 돌아가는지 확인
+보드에는 C++ 런타임만 설치돼 있어서 `dx_engine`을 소스에서 설치해야 한다.
 
-## 1일차 할 일 (순서대로)
+```bash
+cd ~/hello-jarvis
+python3 -m venv .venv && source .venv/bin/activate
+pip install ~/deepx/dx_rt/python_package                  # dx_engine
+pip install numpy opencv-python-headless pyclipper flask  # flask는 서버용
+```
 
-1. **보드에서 예제 det 모델 돌려 보기** — 한국어 사진에서 글자 줄 위치(박스)가 잘 나오는지
-   - 잘 나오면 글자 찾기는 해결. 직접 변환할 필요 없음
-2. **PC(WSL)에서 한국어 rec 모델 받기** — Hugging Face `PaddlePaddle/korean_PP-OCRv5_mobile_rec` (ONNX 버전도 공개됨)
-3. **ONNX 입출력 확인** — 11/19 실습 코드 그대로 (`onnx.load` → input/output 모양 출력)
-   - 예상: 입력이 `[?, 3, 48, ?]`처럼 **가로 길이가 고정 안 돼 있음** → DX-COM은 고정 크기 필요
-   - 이게 시나리오의 "예상 트러블 #2". **에러 화면을 캡처하고 이슈로 등록**
-4. **입력 크기 고정 후 DX-COM 변환 시도** — 예: `[1, 3, 48, 320]`
-   - json 전처리: 높이 48로 맞추기, 색 순서, `0~255 → -1~1` 정규화 (11/19 `yolo11n.json` 형식 참고)
-   - 캘리브레이션 사진: 글자 한 줄만 잘라 낸 이미지 몇 장 (samples에서 잘라 쓰기)
+NPU 드라이버가 안 올라와 있으면 `dxrt-cli -s`가 `Device not found`를 낸다. `sudo modprobe dxrt_driver` (#8)
 
-## 판단 기준 (2일차 오전까지)
+### 2. 모델 (저장소에 없음, `npu/models/`는 `.gitignore`)
 
-| 결과 | 다음 행동 |
-|---|---|
-| det, rec 둘 다 NPU 성공 | 그대로 진행 🎉 |
-| rec 변환 실패 (지원 안 되는 연산) | **글자 찾기는 NPU, 글자 읽기는 CPU(onnxruntime)** 로 결정하고 회의록에 남기기 |
-| det도 실패 | 예제 .dxnn을 그대로 쓰기 |
+```
+npu/models/
+├── ppocr_v5/det_v5_960.dxnn        DEEPX 배포 모델
+└── korean/
+    ├── korean_rec_w{120,240,480,720}.dxnn
+    └── korean_dict.txt
+```
 
-판단을 미루지 않는 게 핵심. 결정 자체가 "트러블슈팅 → 대안 결정" 증거가 된다.
+- det: DEEPX 예제(`dx-agent-dev-showcase/paddleocr-video-ocr`)의 `setup.sh`가 받는 묶음에 들어 있다
+  ```bash
+  mkdir -p npu/models/ppocr_v5 npu/models/korean
+  curl -fSL --retry 15 --retry-all-errors -C - \
+    https://sdk.deepx.ai/res/assets/dx_baidu_PPOCR/server.tar.gz -o /tmp/ppocr_server.tar.gz
+  tar -xzf /tmp/ppocr_server.tar.gz -C npu/models/ppocr_v5
+  ```
+- 한국어 rec: 아래 "모델 만드는 법"으로 PC에서 만들어 `scp`로 옮긴다
+- 다른 곳에 두었으면 `OCR_MODEL_DIR=/경로/models`로 알려 준다
 
-## 측정할 것 (발표용)
+### 3. 실행
 
-- 사진 1장당 처리 시간: det / rec / 전체, **NPU vs CPU**
-- 비교 기준: 11/19 실습의 YOLO11n CPU 134.5ms/장
-- 측정할 때 NPU 온도도 같이 기록 (`dxrt-cli -s`, 대기 72~73°C였음)
+```bash
+python npu/ocr_npu.py 사진.jpg                       # 글자 줄 목록(JSON)과 걸린 시간
+OCR_BACKEND=npu python server/app.py                # 서버에 연결
+```
+
+DEEPX 예제 코드는 DEEPX 전용 라이선스(무단 공유 금지)라 이 저장소에 복사하지 않았다.
+det 후처리는 PaddleOCR(Apache-2.0)의 DB 후처리와 같은 순서로 `ocr_preprocess.py`에 직접 구현했다.
+
+## 모델 만드는 법 (PC/WSL, x86)
+
+DX-COM은 x86에서만 돈다. Ubuntu 24.04(WSL)에서 확인했다.
+
+| 단계 | 스크립트 | 하는 일 |
+|---|---|---|
+| 1 | `convert/1_get_model.py` | Hugging Face에서 받아 Paddle → ONNX, 글자 사전 뽑기 |
+| 2 | `convert/2_gen_calib.py` | 보정(calibration) 이미지를 폭마다 150장 만들기 |
+| 3 | `convert/3_compile.py` | 폭마다 입력 크기를 고정하고 DX-COM으로 `.dxnn` 만들기 |
+
+```bash
+# 변환용 venv (1, 2단계)
+pip install huggingface_hub paddlepaddle paddle2onnx onnx onnxruntime pyyaml opencv-python-headless pillow
+sudo apt install fonts-noto-cjk
+python npu/convert/1_get_model.py
+python npu/convert/2_gen_calib.py --real 사진.jpg 사진_quads.json   # --real은 여러 번 줄 수 있다
+
+# DX-COM venv (3단계). 휠은 보드 ~/deepx/dx_com_whl_v2.4.1.tar.gz 안에 파이썬 버전별로 있다
+pip install dx_com-2.4.1-cp312-cp312-manylinux_2_31_x86_64.whl
+python npu/convert/3_compile.py
+ssh <보드> mkdir -p hello-jarvis/npu/models/korean
+scp npu/convert/work/out/w*/korean_rec_w*.dxnn npu/models/korean/korean_dict.txt <보드>:hello-jarvis/npu/models/korean/
+```
+
+보정 이미지는 8비트 양자화의 값 범위를 정하는 샘플이다. 실제 입력과 비슷해야 정확도가 덜 깎이므로,
+안내문에 나올 법한 문장을 한글 폰트 여러 개로 그리고, 실제 안내문 사진에서 자른 줄을 섞는다.
+실습 때 YOLO는 `bus.jpg` 한 장으로 보정했다.
+
+실제 사진 줄은 아래 결과처럼 정확도를 꽤 올린다. 사진의 det 사각형은 보드에서 뽑아 PC로 가져온다.
+
+```bash
+python npu/ocr_npu.py 사진.jpg --quads 사진_quads.json      # 보드에서
+```
+
+저작권이 있는 사진과 사각형 파일은 저장소에 올리지 않는다.
+
+## 1일차 결과 (2026-12-04, 보드 PRISCHE V3 + DX-M1, DXRT 3.4.2)
+
+사진 두 장으로 쟀다.
+
+- 실제 초등학교 가정통신문 사진 1장 (992×1403, 글자 줄 54개). 저작권 때문에 저장소에 없다
+- 정답을 아는 시험 페이지 1장 (992×1403, 13줄). 안내문 문장을 폰트로 그렸다. 실제 사진보다 깨끗해서 품질의 상한에 가깝다
+
+오류율은 글자 단위 편집 거리를 정답 글자 수로 나눈 값이다.
+
+### det: 960을 쓴다
+
+| 모델 | 시험 페이지 줄 | 오류율 | 띄어쓰기 빼고 | 실제 안내문 한 장 |
+|---|---|---|---|---|
+| det_v5_640 | 12 / 13 | 17.4% | 12.5% | 1.76초 |
+| det_v5_960 | 13 / 13 | 7.6% | 1.0% | 2.22초 |
+
+640은 페이지 전체를 크게 줄여서, 글자 높이 22픽셀짜리 줄이 확률 지도에서 3픽셀 두께가 되고
+후처리의 최소 크기 조건에 걸려 통째로 빠졌다. 휴대폰 사진은 더 크므로 더 많이 빠질 수 있다.
+실제 안내문에서는 둘 다 54~55줄을 찾아서 이 차이가 보이지 않았다.
+
+### rec: 긴 줄은 나눠 읽고, 보정에 실제 사진 줄을 섞는다
+
+| rec (det 960) | 보정 이미지 | 시험 페이지 오류율 | 띄어쓰기 빼고 |
+|---|---|---|---|
+| 폭 120~720, 긴 줄은 나눠 읽기 | 합성 + 실제 안내문 줄 54개 | 7.6% | 1.0% |
+| 〃 | 합성만 | 11.4% | 2.3% |
+
+- 폭 1200·1680 모델은 8비트 양자화 뒤 긴 줄에서 글자를 절반 넘게 놓쳤다 (#11).
+  실제 안내문에서 PC CPU(32비트 원래 모델) 결과와 비교하면, 6개 폭을 다 쓸 때 띄어쓰기 빼고 20.9%가 나눠 읽은 뒤 2.3%로 줄었다
+- 나눠 읽을 때 자른 자리의 띄어쓰기는 rec가 볼 수 없어서, 자른 자리의 빈 열 폭(줄 높이의 0.35배 이상)으로 판단한다.
+  시험 페이지 오류율이 8.4% → 7.6%로 줄었다
+- 남은 오류는 대부분 띄어쓰기다 ("2026학년도3학년", "1.일시:")
+
+### 속도
+
+`ocr()` 한 번에 약 2.2초 (실제 안내문 54줄, det 960, 모델을 올린 뒤 두 번째 호출). 대부분 rec 시간이다.
+대기 중 NPU 온도는 72°C.
+
+## 남은 일
+
+- 실제로 찍은 사진으로 품질 재기: 시험 페이지를 출력해 휴대폰으로 찍기, `parse()`까지 거친 일정 추출 결과
+- 같은 사진을 보드 CPU(onnxruntime)로 돌려 NPU와 속도 비교 (발표용)
