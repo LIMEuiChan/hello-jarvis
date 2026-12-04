@@ -8,6 +8,7 @@
 | `ocr_npu.py` | 진짜 `ocr()`. 보드 NPU에서 det → rec |
 | `ocr_preprocess.py` | 자르기·크기 맞추기·det 후처리·CTC 디코딩. `dx_engine` 없이 돌아서 PC 변환 스크립트와 같이 쓴다 |
 | `ocr_fake.py` | 가짜 `ocr()`. 파일 이름으로 한 단(기본) / 두 단(`two_col`) / 표 있는 안내문(`table`) / 빈 결과(`blank`)를 고른다 |
+| `bench_cpu_npu.py` | 같은 사진을 NPU와 보드 CPU로 돌려 속도·CPU 사용·정확도 비교 (발표용 측정) |
 | `convert/` | 한국어 rec 모델을 `.dxnn`으로 만드는 스크립트 (PC/WSL) |
 
 ## OCR은 모델 2개가 이어 달리기를 한다
@@ -83,7 +84,7 @@ DX-COM은 x86에서만 돈다. Ubuntu 24.04(WSL)에서 확인했다.
 # 변환용 venv (1, 2단계)
 pip install huggingface_hub paddlepaddle paddle2onnx onnx onnxruntime pyyaml opencv-python-headless pillow
 sudo apt install fonts-noto-cjk
-python npu/convert/1_get_model.py
+python npu/convert/1_get_model.py              # --cpu-det: CPU 비교용 det 원래 모델도 받기
 python npu/convert/2_gen_calib.py --real 사진.jpg 사진_quads.json   # --real은 여러 번 줄 수 있다
 
 # DX-COM venv (3단계). 휠은 보드 ~/deepx/dx_com_whl_v2.4.1.tar.gz 안에 파이썬 버전별로 있다
@@ -144,12 +145,26 @@ python npu/ocr_npu.py 사진.jpg --quads 사진_quads.json      # 보드에서
 - 숫자 사이는 간격이 넓어도 띄어쓰기를 넣지 않는다. 넣으면 "12."가 "1 2."가 되어 날짜가 깨진다
 - 남은 오류는 대부분 띄어쓰기다 ("2026학년도3학년", "1.일시:")
 
-### 속도
+### NPU vs 보드 CPU
 
-`ocr()` 한 번에 약 2.2초 (실제 안내문 54줄, det 960, 모델을 올린 뒤 두 번째 호출). 대부분 rec 시간이다.
-대기 중 NPU 온도는 72°C.
+같은 사진, 같은 전처리로 NPU(8비트 `.dxnn`)와 보드 CPU(onnxruntime, 32비트 원래 모델, 8코어)를 비교했다.
+CPU 쪽 det는 DEEPX 모델의 원래 모델인 PP-OCRv5 server det다. 3번 돌린 중앙값이고, 측정은 `bench_cpu_npu.py`.
+
+| 사진 | | det | rec | 한 장 | CPU를 쓴 시간 |
+|---|---|---|---|---|---|
+| 실제 안내문 (54줄) | NPU | 0.26초 | 1.33초 | **1.6초** | 2.3초 (8코어 중 약 15%) |
+| | CPU | 6.27초 | 5.29초 | 11.6초 | 91.2초 (8코어 거의 전부) |
+| 시험 페이지 (13줄) | NPU | 0.26초 | 0.54초 | **0.8초** | 0.9초 |
+| | CPU | 5.83초 | 1.81초 | 7.6초 | 59.4초 |
+
+- 한 장이 약 7배 빠르다. det는 20배가 넘고, rec는 줄마다 작은 모델을 여러 번 불러서 3~4배다
+- CPU로 돌리면 8코어를 10초 넘게 거의 다 써서, 같은 보드의 서버·파서가 함께 느려진다. NPU는 CPU가 할 일을 약 40분의 1로 줄인다
+- 사진 10장이면 CPU는 2분 가까이 걸려 앱의 응답 대기 시간(120초)에 닿는다
+- 정확도: 시험 페이지에서 NPU는 오류율 7.6%(띄어쓰기 빼고 1.3%), CPU는 14.4%(3.0%)였다.
+  det 박스를 똑같이 맞춰도 비슷해서 차이는 rec에서 나온다. 대부분 띄어쓰기이고, 32비트 원래 모델이 띄어쓰기를 더 자주 뺐다.
+  페이지 한 장(약 300자) 결과라 "8비트로 바꿔도 정확도가 떨어지지 않았다"까지만 말할 수 있다
+- NPU 온도: 대기 71~72°C, 측정을 연달아 돌리는 동안 78~85°C
 
 ## 남은 일
 
 - 실제로 찍은 사진으로 품질 재기: 시험 페이지를 출력해 휴대폰으로 찍기, `parse()`까지 거친 일정 추출 결과
-- 같은 사진을 보드 CPU(onnxruntime)로 돌려 NPU와 속도 비교 (발표용)
