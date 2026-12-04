@@ -1,0 +1,184 @@
+// 2. 확인 화면: 후보마다 수락 / 수정 / 거절 → 수락한 것만 저장
+import { useState } from 'react';
+import { ActivityIndicator, Alert, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { saveItems } from '../api';
+import { C, s } from '../theme';
+import { dateText, needsCheck, sortEvents, sortTodos, timeText, validate } from '../utils';
+
+function toKeyed(results) {
+  const events = sortEvents(results.filter((r) => r.type === 'event'));
+  const todos = sortTodos(results.filter((r) => r.type !== 'event'));
+  return [...events, ...todos].map((r, i) => ({ ...r, _key: String(i), _decision: 'accept', _editing: false }));
+}
+
+export default function ReviewScreen({ scan, onSaved, onCancel }) {
+  const [list, setList] = useState(() => toKeyed(scan.results));
+  const [saving, setSaving] = useState(false);
+
+  const patch = (key, changes) => setList((prev) => prev.map((it) => (it._key === key ? { ...it, ...changes } : it)));
+
+  const accepted = list.filter((it) => it._decision === 'accept');
+
+  const save = async () => {
+    for (const it of accepted) {
+      const msg = validate(it);
+      if (msg) {
+        Alert.alert(`"${it.title || '제목 없음'}" 확인 필요`, msg);
+        patch(it._key, { _editing: true });
+        return;
+      }
+    }
+    setSaving(true);
+    try {
+      await saveItems(accepted.map((it) => ({ ...it, needs_check: false })));
+      onSaved(accepted.length);
+    } catch (e) {
+      Alert.alert('저장 실패', e.message);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <View style={s.screen}>
+      <ScrollView contentContainerStyle={s.pad}>
+        <Text style={s.h1}>찾은 일정 확인</Text>
+        <Text style={[s.sub, { marginBottom: 12 }]}>
+          사진 {scan.photoCount}장 · {list.length}개 찾음
+          {scan.ocrMs ? ` · OCR ${Math.round(scan.ocrMs)}ms` : ''} · {scan.backend}
+        </Text>
+        {list.length === 0 && <Text style={s.empty}>사진에서 일정을 찾지 못했어요.</Text>}
+        {list.map((it) => (
+          <ItemCard key={it._key} it={it} onPatch={(c) => patch(it._key, c)} />
+        ))}
+      </ScrollView>
+
+      <View style={[s.row, { gap: 10, padding: 16, borderTopWidth: 1, borderColor: C.line, backgroundColor: '#fff' }]}>
+        <Pressable style={[s.btnGhost, { flex: 1, marginTop: 0 }]} onPress={onCancel}>
+          <Text style={s.btnGhostText}>취소</Text>
+        </Pressable>
+        <Pressable
+          style={[s.btn, { flex: 2, marginTop: 0, backgroundColor: accepted.length ? C.navy : C.line }]}
+          onPress={save}
+          disabled={!accepted.length || saving}
+        >
+          {saving ? <ActivityIndicator color="#fff" /> : <Text style={s.btnText}>수락한 {accepted.length}개 저장</Text>}
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+function ItemCard({ it, onPatch }) {
+  const check = needsCheck(it);
+  const rejected = it._decision === 'reject';
+  const isEvent = it.type === 'event';
+
+  return (
+    <View
+      style={[
+        s.card,
+        check && !rejected && { borderColor: C.amber, backgroundColor: C.amberBg },
+        rejected && { opacity: 0.45 },
+      ]}
+    >
+      <View style={[s.row, { justifyContent: 'space-between' }]}>
+        <View style={[s.row, { gap: 6, flexShrink: 1 }]}>
+          <Badge text={isEvent ? '일정' : '할 일'} color={isEvent ? C.navy : C.todo} />
+          {check && <Badge text="맞나요?" color={C.amber} />}
+        </View>
+        <Text style={s.sub}>확신도 {Math.round((it.source_conf ?? 1) * 100)}%</Text>
+      </View>
+
+      <Text style={{ fontSize: 17, fontWeight: '700', marginTop: 8, color: C.text }}>{it.title || '(제목 없음)'}</Text>
+      <Text style={{ color: C.text, marginTop: 2 }}>
+        {dateText(it)} · {timeText(it)}
+      </Text>
+      {it.items?.length > 0 && <Text style={s.sub}>준비물: {it.items.join(', ')}</Text>}
+      {it.warnings?.map((w, i) => (
+        <Text key={i} style={{ color: '#8A5A00', fontSize: 13, marginTop: 2 }}>
+          ! {w}
+        </Text>
+      ))}
+      {isEvent && !it.date && <Text style={s.error}>날짜가 없어요. 수정에서 날짜를 넣어 주세요.</Text>}
+
+      {it._editing && <EditForm it={it} onPatch={onPatch} />}
+
+      <View style={[s.row, { gap: 8, marginTop: 10 }]}>
+        <Choice label="수락" on={it._decision === 'accept'} color={C.green} onPress={() => onPatch({ _decision: 'accept' })} />
+        <Choice label={it._editing ? '수정 닫기' : '수정'} on={it._editing} color={C.navy} onPress={() => onPatch({ _editing: !it._editing })} />
+        <Choice label="거절" on={rejected} color={C.red} onPress={() => onPatch({ _decision: 'reject', _editing: false })} />
+      </View>
+    </View>
+  );
+}
+
+function EditForm({ it, onPatch }) {
+  const field = (key, label, placeholder) => (
+    <View style={{ flex: 1 }}>
+      <Text style={s.label}>{label}</Text>
+      <TextInput
+        style={s.input}
+        value={it[key] || ''}
+        placeholder={placeholder}
+        placeholderTextColor="#aaa"
+        onChangeText={(v) => onPatch({ [key]: v.trim() === '' ? null : v })}
+      />
+    </View>
+  );
+
+  return (
+    <View style={{ marginTop: 10, paddingTop: 6, borderTopWidth: 1, borderColor: C.line }}>
+      <Text style={s.label}>종류</Text>
+      <View style={[s.row, { gap: 8 }]}>
+        <Choice label="일정" on={it.type === 'event'} color={C.navy} onPress={() => onPatch({ type: 'event' })} />
+        <Choice label="할 일" on={it.type !== 'event'} color={C.todo} onPress={() => onPatch({ type: 'todo' })} />
+      </View>
+      <Text style={s.label}>제목</Text>
+      <TextInput style={s.input} value={it.title} onChangeText={(v) => onPatch({ title: v })} />
+      <View style={[s.row, { gap: 8 }]}>
+        {field('date', it.type === 'event' ? '날짜' : '마감일 (선택)', '2026-12-08')}
+        {field('end_date', '끝 날짜 (선택)', '2026-12-09')}
+      </View>
+      <View style={[s.row, { gap: 8 }]}>
+        {field('time', '시작 시간 (선택)', '10:00')}
+        {field('end_time', '끝 시간 (선택)', '17:00')}
+      </View>
+      <Text style={s.label}>준비물 (쉼표로 구분)</Text>
+      <TextInput
+        style={s.input}
+        value={(it.items || []).join(', ')}
+        placeholder="도시락, 우비"
+        placeholderTextColor="#aaa"
+        onChangeText={(v) => onPatch({ items: v.split(',').map((x) => x.trim()).filter(Boolean) })}
+      />
+    </View>
+  );
+}
+
+function Badge({ text, color }) {
+  return (
+    <View style={{ backgroundColor: color, borderRadius: 6, paddingHorizontal: 8, paddingVertical: 2 }}>
+      <Text style={{ color: '#fff', fontSize: 12, fontWeight: '700' }}>{text}</Text>
+    </View>
+  );
+}
+
+function Choice({ label, on, color, onPress }) {
+  return (
+    <Pressable
+      onPress={onPress}
+      style={{
+        flex: 1,
+        paddingVertical: 8,
+        borderRadius: 8,
+        alignItems: 'center',
+        borderWidth: 1,
+        borderColor: color,
+        backgroundColor: on ? color : '#fff',
+      }}
+    >
+      <Text style={{ color: on ? '#fff' : color, fontWeight: '600' }}>{label}</Text>
+    </Pressable>
+  );
+}

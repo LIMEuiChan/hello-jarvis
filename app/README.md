@@ -1,0 +1,41 @@
+# app/ — 헬로 자비스 Android 앱 (Expo SDK 58, B 담당)
+
+## 실행
+
+```bash
+cd app
+npm install            # 처음 한 번
+npx expo start         # QR을 폰의 Expo Go로 찍기
+```
+
+폰과 노트북이 같은 와이파이여야 한다. 공용 와이파이(카페 등)는 기기끼리 막혀 있어서 안 되니 폰 핫스팟을 쓰거나 `npx expo start --tunnel`.
+
+## 화면
+
+| 탭 | 하는 일 |
+|---|---|
+| 불러오기 | 사진 찍기 / 갤러리에서 여러 장 고르기 → 분석하기 |
+| (확인) | 분석 결과마다 수락·수정·거절. 확신도 70% 미만이거나 경고가 있으면 주황색 "맞나요?" |
+| 캘린더 | 월간 달력(일요일 시작), 날짜를 누르면 그날 일정. 길게 눌러 지우기 |
+| 할 일 | 눌러서 완료 표시, 길게 눌러 지우기. 마감일·시간·이름순 |
+| 설정 | 보드 서버 주소 입력과 연결 확인 |
+
+## 서버 연결
+
+- 설정에서 서버 주소를 **비워 두면 가짜 데이터 모드**: 서버 없이 폰 안에서만 동작 (화면 개발·시연 연습용)
+- 보드 서버는 노트북의 SSH 터널을 거쳐 붙는다: 폰 → `http://노트북IP:5050` → SSH 터널 → 보드 `server/app.py`
+- 서버 응답은 `results`/`events`, `photos`/`photo` 둘 다 받는다 (interface.md v0.2 확정 전후 호환)
+
+## 코드 구조
+
+```
+App.js                 아래 탭과 확인 화면 전환
+src/api.js             서버 요청 + 가짜 데이터 모드
+src/utils.js           날짜 표시, 정렬, 저장 전 검사 (interface.md v0.2 규칙)
+src/theme.js           색과 공통 스타일
+src/screens/           ScanScreen, ReviewScreen, CalendarScreen, TodoScreen, SettingsScreen
+```
+
+## APK 만들 때 (나중에)
+
+보드 서버가 `http://`라서 Android에서 막힐 수 있다. `expo-build-properties`로 `usesCleartextTraffic`을 켜야 한다.

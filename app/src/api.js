@@ -1,0 +1,194 @@
+// 보드 서버와 주고받는 곳.
+// 설정에서 서버 주소를 비워 두면 "가짜 데이터 모드": 서버 없이 폰 안에서만 동작한다.
+//
+// 서버 응답은 interface.md v0.2 확정 전후 형식을 둘 다 받는다
+//   results 또는 events,  photos(목록) 또는 photo(하나)
+
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { needsCheck } from './utils';
+
+const KEY_URL = 'hj.serverUrl';
+const KEY_LOCAL = 'hj.localItems';
+
+// ---------------------------------------------------------------------------
+// 서버 주소
+// ---------------------------------------------------------------------------
+export async function getServerUrl() {
+  return (await AsyncStorage.getItem(KEY_URL)) || '';
+}
+
+export async function setServerUrl(url) {
+  let u = (url || '').trim().replace(/\/+$/, '');
+  if (u && !/^https?:\/\//.test(u)) u = 'http://' + u;
+  await AsyncStorage.setItem(KEY_URL, u);
+  return u;
+}
+
+export async function isFakeMode() {
+  return !(await getServerUrl());
+}
+
+async function request(path, options = {}) {
+  const base = await getServerUrl();
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), options.timeout || 60000);
+  try {
+    const res = await fetch(base + path, { ...options, signal: ctrl.signal });
+    const text = await res.text();
+    let data = null;
+    try {
+      data = text ? JSON.parse(text) : null;
+    } catch {
+      throw new Error(`서버 응답을 읽을 수 없어요 (${res.status})`);
+    }
+    if (!res.ok) throw new Error((data && data.error) || `서버 오류 (${res.status})`);
+    return data;
+  } catch (e) {
+    if (e.name === 'AbortError') throw new Error('서버 응답이 없어요 (시간 초과)');
+    if (e.message === 'Network request failed')
+      throw new Error('서버에 연결할 수 없어요. 주소, 터널, 와이파이를 확인해 주세요');
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function health() {
+  return request('/api/health', { timeout: 8000 });
+}
+
+// ---------------------------------------------------------------------------
+// 사진 → 일정·할 일 후보
+// ---------------------------------------------------------------------------
+function normalizeResult(r) {
+  const photos = r.photos || (r.photo ? [r.photo] : []);
+  return {
+    type: r.type || (r.date ? 'event' : 'todo'),
+    title: r.title || '',
+    date: r.date ?? null,
+    time: r.time ?? null,
+    end_date: r.end_date ?? null,
+    end_time: r.end_time ?? null,
+    items: r.items || [],
+    source_conf: r.source_conf ?? 1,
+    warnings: r.warnings || [],
+    photos,
+    needs_check: needsCheck(r),
+  };
+}
+
+export async function scan(assets) {
+  if (await isFakeMode()) return fakeScan(assets);
+
+  const form = new FormData();
+  assets.forEach((a, i) => {
+    const name = a.fileName || `photo_${i + 1}.jpg`;
+    form.append('photos', { uri: a.uri, name, type: a.mimeType || 'image/jpeg' });
+  });
+  const data = await request('/api/scan', { method: 'POST', body: form, timeout: 120000 });
+  const photoInfo = data.photos || [];
+  return {
+    fake: false,
+    backend: data.ocr_backend || 'server',
+    ocrMs: photoInfo.reduce((s, p) => s + (p.ocr_ms || 0), 0),
+    photoCount: photoInfo.length || assets.length,
+    results: (data.results || data.events || []).map(normalizeResult),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 저장된 일정·할 일
+// ---------------------------------------------------------------------------
+const STRIP = ['needs_check', '_key', '_decision', '_editing'];
+const clean = (it) => Object.fromEntries(Object.entries(it).filter(([k]) => !STRIP.includes(k)));
+
+export async function listItems() {
+  if (await isFakeMode()) return localList();
+  const rows = await request('/api/events');
+  return rows.map((r) => ({ ...r, type: r.type || (r.date ? 'event' : 'todo') }));
+}
+
+export async function saveItems(items) {
+  const body = items.map(clean);
+  if (await isFakeMode()) return localAdd(body);
+  return request('/api/events', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ events: body }),
+  });
+}
+
+export async function updateItem(id, changes) {
+  if (await isFakeMode()) return localUpdate(id, changes);
+  return request(`/api/events/${id}`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(changes),
+  });
+}
+
+export async function deleteItem(id) {
+  if (await isFakeMode()) return localDelete(id);
+  return request(`/api/events/${id}`, { method: 'DELETE' });
+}
+
+// ---------------------------------------------------------------------------
+// 가짜 데이터 모드 (서버 없이 앱 화면 개발·시연 연습용)
+// ---------------------------------------------------------------------------
+const FAKE_RESULTS = [
+  { type: 'event', title: '현장체험학습', date: '2026-12-08', time: '09:00', end_date: null, end_time: null,
+    items: ['도시락', '우비', '물병'], source_conf: 0.88, warnings: [] },
+  { type: 'event', title: '성과공유회 전시회', date: '2026-12-10', time: '10:00', end_date: null, end_time: '17:00',
+    items: ['작품 설명 카드'], source_conf: 0.91, warnings: [] },
+  { type: 'event', title: '학부모 상담주간', date: '2026-12-09', time: '14:30', end_date: null, end_time: null,
+    items: [], source_conf: 0.66, warnings: [] },
+  { type: 'event', title: '수학여행', date: '2026-12-17', time: null, end_date: '2026-12-18', end_time: null,
+    items: ['실내화 가방'], source_conf: 0.9, warnings: ['요일 불일치: 12월 17일은 목요일'] },
+  { type: 'todo', title: '참가 동의서 회신', date: '2026-12-07', time: null, end_date: null, end_time: null,
+    items: [], source_conf: 0.9, warnings: [] },
+  { type: 'todo', title: '성과공유회 전시회 10시~17시', date: null, time: '10:00', end_date: null, end_time: '17:00',
+    items: [], source_conf: 0.84, warnings: [] },
+];
+
+function fakeScan(assets) {
+  return new Promise((resolve) =>
+    setTimeout(
+      () =>
+        resolve({
+          fake: true,
+          backend: 'fake (앱 안)',
+          ocrMs: 0,
+          photoCount: assets.length,
+          results: FAKE_RESULTS.map((r) => normalizeResult({ ...r, photos: ['가짜 사진'] })),
+        }),
+      700
+    )
+  );
+}
+
+async function localList() {
+  return JSON.parse((await AsyncStorage.getItem(KEY_LOCAL)) || '[]');
+}
+
+async function localWrite(list) {
+  await AsyncStorage.setItem(KEY_LOCAL, JSON.stringify(list));
+}
+
+async function localAdd(items) {
+  const list = await localList();
+  const base = Date.now();
+  const added = items.map((it, i) => ({ ...it, id: base + i }));
+  await localWrite([...list, ...added]);
+  return added;
+}
+
+async function localUpdate(id, changes) {
+  const list = await localList();
+  const next = list.map((it) => (it.id === id ? { ...it, ...changes } : it));
+  await localWrite(next);
+  return next.find((it) => it.id === id);
+}
+
+async function localDelete(id) {
+  await localWrite((await localList()).filter((it) => it.id !== id));
+}
