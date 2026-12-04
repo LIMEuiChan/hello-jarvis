@@ -1,4 +1,4 @@
-"""parse(lines) — OCR 글자 줄 목록에서 일정(날짜·시간·제목·준비물)을 뽑는다.
+"""parse(lines) — OCR 글자 줄 목록에서 일정·할 일(날짜·시간·제목·준비물)을 뽑는다.
 
 입출력 형식: docs/interface.md
 파이썬 기본 기능만 사용 (보드에서 pip 설치 없이 실행 가능).
@@ -48,7 +48,6 @@ _REL_WEEK = re.compile(r"(이번|다음|다다음)\s*주\s*([월화수목금토�
 _BARE_WEEKDAY = re.compile(r"(?<![가-힣])([월화수목금토일])요일")
 _REL_DAY = re.compile(r"(오늘|내일|모레|글피)")
 _WEEKDAY_PAREN = re.compile(r"\(\s*([월화수목금토일])\s*(?:요일)?\s*\)")
-_RANGE_MARK = re.compile(r"[~∼]|부터")
 # 기간의 끝 날짜 부분 (예: "~ 12월 5일(토)", "~5일", "~12.5.", "부터 5일까지") — 제목에서 지우기 위해 찾는다
 _RANGE_END = re.compile(
     r"\s*(?:[~∼\-]|부터)\s*(?:(?:\d{1,2}\s*월\s*)?\d{1,2}\s*일|\d{1,2}\s*[./]\s*\d{1,2}\.?)"
@@ -70,18 +69,52 @@ def _guess_year(month, day, today):
     return d
 
 
+def _range_end(chunk, start):
+    """기간의 끝 부분(예: "~ 12월 5일(토)", "~5일", "~12.5.")에서 끝 날짜를 만든다."""
+    m = re.search(r"(\d{1,2})\s*[./]\s*(\d{1,2})", chunk)
+    if m:
+        month, day = int(m.group(1)), int(m.group(2))
+    else:
+        m = re.search(r"(?:(\d{1,2})\s*월\s*)?(\d{1,2})\s*일", chunk)
+        if not m:
+            return None
+        month = int(m.group(1)) if m.group(1) else None
+        day = int(m.group(2))
+
+    if month is None:
+        # "12월 4일~5일"처럼 끝에 월이 없으면 시작과 같은 달. 날짜가 거꾸로면 다음 달 (12월 30일~2일)
+        end = _make_date(start.year, start.month, day)
+        if end and end < start:
+            next_month = start.month % 12 + 1
+            end = _make_date(start.year + (start.month == 12), next_month, day)
+        return end
+    # 끝 월이 시작 월보다 작으면 해가 바뀐 것 (12월 30일~1월 2일)
+    return _make_date(start.year + (month < start.month), month, day)
+
+
 def find_date(text, today):
     """글자 한 줄에서 첫 번째 날짜를 찾는다.
 
     돌려주는 값: (date 또는 None, 날짜 부분의 (시작, 끝) 위치들, 경고 목록)
+    기간의 끝 날짜까지 필요하면 find_date_range()를 쓴다.
+    """
+    d, _, spans, warnings = find_date_range(text, today)
+    return d, spans, warnings
+
+
+def find_date_range(text, today):
+    """글자 한 줄에서 첫 번째 날짜와, 기간이면 끝 날짜를 찾는다.
+
+    돌려주는 값: (시작 date 또는 None, 끝 date 또는 None, 날짜 부분 위치들, 경고 목록)
     """
     warnings = []
+    end = None
 
     m = _FULL_DATE.search(text)
     if m:
         d = _make_date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
         if d:
-            return d, [m.span()], warnings
+            return d, None, [m.span()], warnings
 
     m = _KOR_DATE.search(text)
     if not m:
@@ -105,30 +138,34 @@ def find_date(text, today):
             r = _RANGE_END.match(text, spans[-1][1])
             if r:
                 spans.append(r.span())
-                warnings.append("기간 표시가 있어 첫 날짜만 사용함")
-            elif _RANGE_MARK.search(text[m.end():]):
-                warnings.append("기간 표시가 있어 첫 날짜만 사용함")
-            return d, spans, warnings
+                end = _range_end(r.group(0), d)
+                if end is None or end < d:
+                    end = None
+                    warnings.append("기간 끝 날짜를 읽지 못해 첫 날짜만 사용함")
+            elif re.match(r"\s*(?:[~∼]|부터)", text[spans[-1][1]:]):
+                # 날짜 바로 뒤에 "~"가 있는데 끝 날짜 모양이 아님 (시간 범위 "10:00~17:00"은 해당 없음)
+                warnings.append("기간 끝 날짜를 읽지 못해 첫 날짜만 사용함")
+            return d, end, spans, warnings
 
     m = _REL_WEEK.search(text)
     if m:
         offset = {"이번": 0, "다음": 1, "다다음": 2}[m.group(1)]
         monday = today - dt.timedelta(days=today.weekday())
         d = monday + dt.timedelta(days=7 * offset + WEEKDAYS.index(m.group(2)))
-        return d, [m.span()], warnings
+        return d, None, [m.span()], warnings
 
     m = _REL_DAY.search(text)
     if m:
         add = {"오늘": 0, "내일": 1, "모레": 2, "글피": 3}[m.group(1)]
-        return today + dt.timedelta(days=add), [m.span()], warnings
+        return today + dt.timedelta(days=add), None, [m.span()], warnings
 
     m = _BARE_WEEKDAY.search(text)
     if m:
         # "금요일"만 있으면 오늘 이후 가장 가까운 그 요일
         ahead = (WEEKDAYS.index(m.group(1)) - today.weekday()) % 7
-        return today + dt.timedelta(days=ahead), [m.span()], warnings
+        return today + dt.timedelta(days=ahead), None, [m.span()], warnings
 
-    return None, [], warnings
+    return None, None, [], warnings
 
 
 # ---------------------------------------------------------------------------
@@ -138,25 +175,63 @@ _COLON_TIME = re.compile(r"(오전|오후)?\s*(\d{1,2})\s*:\s*(\d{2})")
 _KOR_TIME = re.compile(r"(오전|오후)?\s*(\d{1,2})\s*시\s*(?:(\d{1,2})\s*분|(반))?")
 
 
+_TIME_RANGE_SEP = re.compile(r"\s*(?:[~∼\-–]|부터)\s*")
+
+
+def _to_hhmm(m, pattern):
+    """정규식 결과를 "HH:MM"으로. 말이 안 되는 시간이면 None."""
+    ampm, hour = m.group(1), int(m.group(2))
+    if pattern is _COLON_TIME:
+        minute = int(m.group(3))
+    else:
+        minute = 30 if m.group(4) else int(m.group(3) or 0)
+    if ampm == "오후" and hour < 12:
+        hour += 12
+    elif ampm is None and pattern is _KOR_TIME and 1 <= hour <= 6:
+        # 학교 일정에서 "2시"는 보통 오후 2시
+        hour += 12
+    if 0 <= hour <= 23 and 0 <= minute <= 59:
+        return f"{hour:02d}:{minute:02d}"
+    return None
+
+
 def find_time(text):
     """돌려주는 값: ("HH:MM" 또는 None, 시간 부분의 (시작, 끝))"""
     for pattern in (_COLON_TIME, _KOR_TIME):
         m = pattern.search(text)
-        if not m:
-            continue
-        ampm, hour = m.group(1), int(m.group(2))
-        if pattern is _COLON_TIME:
-            minute = int(m.group(3))
-        else:
-            minute = 30 if m.group(4) else int(m.group(3) or 0)
-        if ampm == "오후" and hour < 12:
-            hour += 12
-        elif ampm is None and pattern is _KOR_TIME and 1 <= hour <= 6:
-            # 학교 일정에서 "2시"는 보통 오후 2시
-            hour += 12
-        if 0 <= hour <= 23 and 0 <= minute <= 59:
-            return f"{hour:02d}:{minute:02d}", m.span()
+        if m:
+            hhmm = _to_hhmm(m, pattern)
+            if hhmm:
+                return hhmm, m.span()
     return None, None
+
+
+def _time_at(text, pos):
+    """text의 pos 위치에서 바로 시작하는 시간을 읽는다."""
+    for pattern in (_COLON_TIME, _KOR_TIME):
+        m = pattern.match(text, pos)
+        if m:
+            hhmm = _to_hhmm(m, pattern)
+            if hhmm:
+                return hhmm, m.span()
+    return None, None
+
+
+def find_time_range(text):
+    """시작 시간과, "10:00~17:00"·"10시부터 17시" 같은 범위면 끝 시간까지 찾는다.
+
+    돌려주는 값: (시작 "HH:MM" 또는 None, 끝 "HH:MM" 또는 None, 지울 위치들)
+    """
+    start, span = find_time(text)
+    if not start:
+        return None, None, []
+    sep = _TIME_RANGE_SEP.match(text, span[1])
+    if sep:
+        end, end_span = _time_at(text, sep.end())
+        if end:
+            # 시작 시간부터 끝 시간까지 한 덩어리로 지운다 (끝 시간이 제목에 남지 않게)
+            return start, end, [(span[0], end_span[1])]
+    return start, None, [span]
 
 
 # ---------------------------------------------------------------------------
@@ -193,12 +268,78 @@ def _cut(text, spans):
 # ---------------------------------------------------------------------------
 # 6) parse — 전체 조립
 # ---------------------------------------------------------------------------
-def parse(lines, today=None):
-    """ocr() 결과(글자 줄 목록)를 일정 목록으로 바꾼다. 형식: docs/interface.md"""
-    today = today or dt.date.today()
-    events = []
+# 할 일로 보는 말 (docs/interface.md v0.2 2절). "준비"는 "준비물:" 줄과, "까지"는 기간과 겹쳐서 넣지 않는다
+TODO_WORDS = ("제출", "회신", "신청", "납부", "반납", "챙기기", "가져오기")
+
+
+def _is_todo(text):
+    return any(w in text for w in TODO_WORDS)
+
+
+def split_columns(lines):
+    """두 단 편집이면 box의 x 좌표로 단을 나눈다 (docs/interface.md v0.2).
+
+    ocr()는 위→아래, 같은 줄이면 왼쪽→오른쪽으로 주기 때문에 두 단 안내문은 왼쪽·오른쪽 줄이 번갈아 섞여 들어온다.
+    돌려주는 값: 줄 묶음 목록. [양쪽에 걸친 줄, 왼쪽 단, 오른쪽 단] 또는 한 단이면 [전체]
+    """
+    def box(line):
+        b = line.get("box")
+        return b if b and len(b) == 4 and b[2] > b[0] else None
+
+    valid = [box(ln) for ln in lines if box(ln)]
+    if len(valid) < 4:
+        return [lines]
+
+    # 단 경계 후보: 각 줄의 왼쪽 x. 경계 왼쪽에서 끝나는 줄과 경계에서 시작하는 줄이
+    # 각각 2줄 이상이고, 경계를 가로지르는 줄(큰 제목 등)이 3분의 1 이하면 두 단으로 본다
+    best = None
+    for split in sorted({b[0] for b in valid}):
+        left = [b for b in valid if b[2] <= split]
+        right = [b for b in valid if b[0] >= split]
+        cross = len(valid) - len(left) - len(right)
+        if len(left) >= 2 and len(right) >= 2 and cross * 3 <= len(valid):
+            score = min(len(left), len(right))
+            if best is None or score > best[0]:
+                best = (score, split)
+    if best is None:
+        return [lines]
+
+    split = best[1]
+    full, left, right = [], [], []
+    for ln in lines:
+        b = box(ln)
+        if b is None:
+            full.append(ln)
+        elif b[2] <= split:
+            left.append(ln)
+        elif b[0] >= split:
+            right.append(ln)
+        else:
+            full.append(ln)      # 경계를 가로지르는 줄 (큰 제목 등)
+    return [g for g in (full, left, right) if g]
+
+
+def _item(type_, title, date, time, end_date, end_time, items, conf, warnings):
+    # 키 순서는 docs/interface.md v0.2 표 순서
+    return {
+        "type": type_,
+        "title": title,
+        "date": date.isoformat() if date else None,
+        "time": time,
+        "end_date": end_date.isoformat() if end_date else None,
+        "end_time": end_time,
+        "items": items,
+        "source_conf": round(conf, 2),
+        "warnings": warnings,
+    }
+
+
+def _parse_group(lines, today):
+    """한 단(또는 한 단짜리 안내문 전체)을 위에서 아래로 읽는다."""
+    out = []
     pending_items = []      # 일정보다 먼저 나온 준비물 줄
     last_plain = None       # 날짜도 준비물도 없는 바로 앞 줄 (제목 후보)
+    last_event = None       # 같은 단에서 가장 최근 event (붙는 줄이 여기 붙음)
 
     for line in lines:
         text = normalize(line.get("text", ""))
@@ -206,25 +347,37 @@ def parse(lines, today=None):
         if not text:
             continue
 
+        # 붙는 줄 1: "준비물:" 줄 → 바로 위 event에
         items = find_items(text)
         if items is not None:
-            if events:
-                events[-1]["items"].extend(items)
-                events[-1]["source_conf"] = min(events[-1]["source_conf"], conf)
+            if last_event is not None:
+                last_event["items"].extend(items)
+                last_event["source_conf"] = round(min(last_event["source_conf"], conf), 2)
             else:
                 pending_items.extend(items)
             continue
 
-        date, date_spans, warnings = find_date(text, today)
+        date, end_date, date_spans, warnings = find_date_range(text, today)
+        time, end_time, time_spans = find_time_range(text)
+        title = _cut(text, date_spans + time_spans)
+
         if date is None:
+            # 붙는 줄 2: 시간만 있는 줄 (예: "10:00~17:00") → 바로 위 event에
+            if time and not title:
+                if last_event is not None and last_event["time"] is None:
+                    last_event["time"], last_event["end_time"] = time, end_time
+                    last_event["source_conf"] = round(min(last_event["source_conf"], conf), 2)
+                continue
+            # type 규칙 1: 날짜가 없으면 todo. 다만 할 일 말도 시간도 없는 줄은
+            # 머리말("가정통신문")이나 다음 줄의 제목 후보("현장체험학습 안내")로 본다
+            if title and (time or _is_todo(text)):
+                out.append(_item("todo", title, None, time, None, end_time, [], conf, warnings))
+                last_plain = None
+                continue
             last_plain = (text, conf)
             continue
 
-        time, time_span = find_time(text)
-        spans = date_spans + ([time_span] if time_span else [])
-        title = _cut(text, spans)
         used_conf = conf
-
         if not title and last_plain:
             title, used_conf = last_plain[0], min(conf, last_plain[1])
             title = re.sub(r"\s*(안내|알림)$", "", title) or last_plain[0]
@@ -232,18 +385,26 @@ def parse(lines, today=None):
             title = "(제목 없음)"
             warnings.append("제목을 찾지 못함")
 
-        events.append({
-            "title": title,
-            "date": date.isoformat(),
-            "time": time,
-            "items": pending_items,
-            "source_conf": round(used_conf, 2),
-            "warnings": warnings,
-        })
-        pending_items = []
+        # type 규칙 2·3: 날짜가 있어도 할 일 말이 있으면 todo(date는 마감일), 나머지는 event
+        if _is_todo(text):
+            out.append(_item("todo", title, date, time, end_date, end_time, [], used_conf, warnings))
+        else:
+            ev = _item("event", title, date, time, end_date, end_time, pending_items, used_conf, warnings)
+            out.append(ev)
+            pending_items = []
+            last_event = ev
         last_plain = None
 
-    return events
+    return out
+
+
+def parse(lines, today=None):
+    """ocr() 결과(글자 줄 목록)를 일정·할 일 목록으로 바꾼다. 형식: docs/interface.md v0.2"""
+    today = today or dt.date.today()
+    results = []
+    for group in split_columns(lines):
+        results.extend(_parse_group(group, today))
+    return results
 
 
 if __name__ == "__main__":
