@@ -1,11 +1,13 @@
 """헬로 자비스 API 서버 (Flask) — Android 앱(Expo)이 사진을 보내고 결과를 받는 곳.
 
 실행 (저장소 맨 위 폴더에서):
-    python server/app.py                 → http://0.0.0.0:5050
+    python server/app.py                 → http://127.0.0.1:5050 (보드 안에서만. 폰은 SSH 터널로 붙는다)
 환경 변수:
     OCR_BACKEND=fake (기본, 가짜 데이터) / npu (A가 만든 npu/ocr_npu.py)
     PORT=5050                             공용 보드에서 다른 팀과 겹치지 않게
+    HOST=127.0.0.1                        PC에서 폰으로 바로 시험할 때만 0.0.0.0
     TODAY=2026-12-01                      "다음 주 수요일" 결과를 고정하고 싶을 때
+    KEEP_UPLOADS=1                        올린 사진을 지우지 않고 남길 때 (디버깅용)
 
 흐름: 사진(여러 장) → ocr() → parse() → 앱 확인 화면(수락/수정/거절) → 저장 → 캘린더·할 일
 """
@@ -15,9 +17,11 @@ import os
 import re
 import sys
 import time
+import traceback
 import uuid
 
-from flask import Flask, abort, jsonify, request, send_from_directory
+from flask import Flask, jsonify, request
+from werkzeug.exceptions import HTTPException
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "parser"))
@@ -35,12 +39,14 @@ else:
 
 CONF_CHECK = 0.7  # docs/interface.md: 이보다 낮거나 warnings가 있으면 "맞나요?"
 UPLOAD_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "uploads")
+KEEP_UPLOADS = os.environ.get("KEEP_UPLOADS") == "1"
+MAX_MB = 40
 ALLOWED_EXT = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 TIME_RE = re.compile(r"^\d{2}:\d{2}$")
 
 app = Flask(__name__)
-app.config["MAX_CONTENT_LENGTH"] = 40 * 1024 * 1024  # 한 번에 최대 40MB
+app.config["MAX_CONTENT_LENGTH"] = MAX_MB * 1024 * 1024  # 한 번에 최대 40MB
 
 
 def today():
@@ -50,6 +56,25 @@ def today():
 
 def error(status, message):
     return jsonify({"error": message}), status
+
+
+# ---------------------------------------------------------------------------
+# 에러는 항상 JSON {"error": "이유"} (HTML이 가면 앱이 원인을 보여 줄 수 없다)
+# ---------------------------------------------------------------------------
+@app.errorhandler(413)
+def too_large(_e):
+    return error(413, f"사진이 너무 커요 (한 번에 최대 {MAX_MB}MB). 앱에서 줄여서 보내 주세요")
+
+
+@app.errorhandler(HTTPException)
+def http_error(e):
+    return error(e.code, e.description or e.name)
+
+
+@app.errorhandler(Exception)
+def unexpected_error(e):
+    traceback.print_exc()  # 서버 터미널에는 자세한 내용을 남긴다
+    return error(500, f"서버 오류: {type(e).__name__}: {e}")
 
 
 @app.after_request
@@ -97,6 +122,13 @@ def scan():
             lines = ocr(path)
         except ValueError:  # interface.md: 사진으로 읽을 수 없는 파일
             return error(400, f"사진을 읽을 수 없습니다: {original}")
+        except Exception as e:  # NPU 드라이버 없음(Device not found) 등 OCR 쪽 문제
+            traceback.print_exc()
+            return error(500, f"OCR 실패 ({original}): {type(e).__name__}: {e}")
+        finally:
+            # 안내문 사진에는 개인정보가 있을 수 있어서 OCR이 끝나면 지운다
+            if not KEEP_UPLOADS and os.path.exists(path):
+                os.remove(path)
         ocr_ms = round((time.perf_counter() - t0) * 1000, 1)
 
         for r in parse(lines, today()):
@@ -160,15 +192,37 @@ def sort_key(r):
 # ---------------------------------------------------------------------------
 # 저장된 일정
 # ---------------------------------------------------------------------------
+def _valid_date(v):
+    if not DATE_RE.match(v):
+        return False
+    try:
+        dt.date.fromisoformat(v)  # 2026-13-45 같은 없는 날짜 거르기
+        return True
+    except ValueError:
+        return False
+
+
+def _valid_time(v):
+    return bool(TIME_RE.match(v)) and int(v[:2]) < 24 and int(v[3:]) < 60
+
+
 def _check(ev, partial=False):
-    """잘못된 값이 있으면 오류 문장, 괜찮으면 None."""
+    """잘못된 값이 있으면 오류 문장, 괜찮으면 None. partial=True는 PATCH (보낸 칸만 검사)."""
+    if not isinstance(ev, dict):
+        return "항목은 JSON 객체여야 합니다"
     if not partial or "title" in ev:
         if not str(ev.get("title") or "").strip():
             return "title(제목)이 비어 있습니다"
-    if ev.get("date") and not DATE_RE.match(ev["date"]):
-        return "date는 YYYY-MM-DD 형식이어야 합니다"
-    if ev.get("time") and not TIME_RE.match(ev["time"]):
-        return "time은 HH:MM 형식이어야 합니다"
+    if "type" in ev and ev["type"] not in ("event", "todo"):
+        return "type은 event 또는 todo여야 합니다"
+    for key in ("date", "end_date"):
+        if ev.get(key) is not None and not (isinstance(ev[key], str) and _valid_date(ev[key])):
+            return f"{key}는 실제 있는 날짜(YYYY-MM-DD)여야 합니다"
+    for key in ("time", "end_time"):
+        if ev.get(key) is not None and not (isinstance(ev[key], str) and _valid_time(ev[key])):
+            return f"{key}는 HH:MM 형식(00:00~23:59)이어야 합니다"
+    if ev.get("date") and ev.get("end_date") and ev["end_date"] < ev["date"]:
+        return "end_date가 date보다 빠릅니다"
     if "items" in ev and not isinstance(ev["items"], list):
         return "items는 목록이어야 합니다"
     return None
@@ -212,14 +266,8 @@ def remove_event(event_id):
     return ("", 204) if store.delete(event_id) else error(404, "없는 일정입니다")
 
 
-@app.get("/uploads/<path:name>")
-def uploaded(name):
-    if "/" in name or "\\" in name:
-        abort(404)
-    return send_from_directory(UPLOAD_DIR, name)
-
-
 if __name__ == "__main__":
+    host = os.environ.get("HOST", "127.0.0.1")
     port = int(os.environ.get("PORT", "5050"))
-    print(f"헬로 자비스 API 서버: http://0.0.0.0:{port}  (OCR={OCR_BACKEND})")
-    app.run(host="0.0.0.0", port=port)
+    print(f"헬로 자비스 API 서버: http://{host}:{port}  (OCR={OCR_BACKEND})")
+    app.run(host=host, port=port)
