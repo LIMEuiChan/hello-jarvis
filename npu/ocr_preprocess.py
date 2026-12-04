@@ -18,7 +18,6 @@ REC_HEIGHT = 48
 REC_WIDTH = {2.5: 120, 5: 240, 10: 480, 15: 720, 25: 1200, 35: 1680}
 # 1200·1680 모델은 8비트 양자화 뒤 글자를 많이 놓쳐서(#11) 비율 15가 넘는 줄은 잘라 읽는다
 MAX_RATIO = 15
-PAD_GRAY = (114, 114, 114)
 
 
 def ratio_bucket(w, h):
@@ -91,16 +90,25 @@ def split_line(line, max_ratio=MAX_RATIO):
 
 
 def rec_input(line, bucket):
-    """오른쪽을 회색으로 덧대 비율을 맞춘 뒤 48×W로 줄인 uint8 HWC (BGR).
+    """오른쪽을 줄의 배경색으로 덧대 비율을 맞춘 뒤 48×W로 줄인 uint8 HWC (BGR).
 
+    회색(114)으로 덧대면 글자와 회색의 경계를 NPU rec가 "L"로 읽는 일이 잦아서 배경색으로 덧댄다.
+    보정 이미지도 이 함수로 만들므로 덧대는 방식을 바꾸면 모델을 다시 컴파일해야 한다.
     /255와 (x-0.5)/0.5 정규화는 컴파일 때 NPU 안으로 들어갔으므로 여기서 하지 않는다.
     """
     W = REC_WIDTH[bucket]
     h, w = line.shape[:2]
     target = W / REC_HEIGHT
     if w / h < target:
-        line = cv2.copyMakeBorder(line, 0, 0, 0, int(h * target) - w, cv2.BORDER_CONSTANT, value=PAD_GRAY)
+        line = cv2.copyMakeBorder(line, 0, 0, 0, int(h * target) - w, cv2.BORDER_CONSTANT,
+                                  value=_background(line))
     return cv2.resize(line, (W, REC_HEIGHT), interpolation=cv2.INTER_LINEAR)
+
+
+def _background(line):
+    """줄 이미지의 맨 위·맨 아래 픽셀 중 밝기가 가운데인 색 (글자보다 배경이 많이 걸리는 자리)."""
+    border = np.concatenate([line[0], line[-1]]).astype(np.int32)
+    return [int(v) for v in border[np.argsort(border.sum(1))[len(border) // 2]]]
 
 
 def load_dict(path):
@@ -129,6 +137,7 @@ def ctc_decode(prob, chars):
 # ---------------------------------------------------------------------------
 # 640은 페이지 전체를 줄이면 작은 글자 줄이 3픽셀 아래로 얇아져 통째로 빠진다 (정답 페이지 13줄 중 1줄)
 DET_SIZE = 960
+PAD_GRAY = (114, 114, 114)  # DEEPX가 det 모델을 보정할 때 쓴 덧대기 색
 
 
 def det_input(img, size=DET_SIZE):

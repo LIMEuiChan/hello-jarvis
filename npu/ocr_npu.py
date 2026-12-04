@@ -69,7 +69,9 @@ def ocr(image_path):
                 out = _rec[b].run([np.ascontiguousarray(rec_input(piece, b)[None])])[0]
                 text, conf = ctc_decode(np.squeeze(out, 0), _chars)
                 if text:  # 글자가 안 나온 조각의 확률 0이 줄 전체 conf를 끌어내리지 않게
-                    parts.append((" " if space_before else "") + text)
+                    # 숫자 사이는 폰트에 따라 간격이 넓어도 띄우지 않는다 ("12"가 "1 2"가 되면 날짜가 깨진다)
+                    between_digits = parts and parts[-1][-1:].isdigit() and text[:1].isdigit()
+                    parts.append((" " if space_before and not between_digits else "") + text)
                     confs.append(conf)
             text = "".join(parts).strip()
             if text:
