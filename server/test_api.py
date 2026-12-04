@@ -1,0 +1,95 @@
+"""API 서버 테스트 — 서버를 켜지 않고 `python server/test_api.py` 로 실행.
+
+가짜 OCR + 임시 DB로 사진 올리기 → 일정 후보 → 저장 → 조회 → 수정 → 삭제를 한 번에 확인한다.
+"""
+
+import io
+import os
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+tmp = tempfile.mkdtemp()
+os.environ["DB_PATH"] = os.path.join(tmp, "test.db")
+os.environ["OCR_BACKEND"] = "fake"
+os.environ["TODAY"] = "2026-11-25"
+sys.path.insert(0, HERE)
+
+import app as server  # noqa: E402
+
+server.UPLOAD_DIR = os.path.join(tmp, "uploads")
+client = server.app.test_client()
+fails = 0
+
+
+def check(name, cond):
+    global fails
+    print(f"  {'통과' if cond else '[실패]'} {name}")
+    if not cond:
+        fails += 1
+
+
+r = client.get("/api/health")
+check("상태 확인", r.status_code == 200 and r.json["ocr_backend"] == "fake")
+
+# 사진 2장을 한 번에 올리기
+photos = [(io.BytesIO(b"fake-jpg"), "a.jpg"), (io.BytesIO(b"fake-jpg"), "b.jpg")]
+r = client.post("/api/scan", data={"photos": photos}, content_type="multipart/form-data")
+check("사진 2장 업로드", r.status_code == 200 and len(r.json["photos"]) == 2)
+events = r.json["results"]
+check("후보가 나옴 (응답 이름은 results)", len(events) > 0)
+check("두 사진의 같은 항목은 하나로 합침", all(len(e["photos"]) == 2 for e in events)
+      and len({(e["title"], e["date"]) for e in events}) == len(events))
+check("날짜순 정렬", [e["date"] for e in events] == sorted(e["date"] for e in events))
+check("확신도 낮으면 '맞나요?' 표시", any(e["needs_check"] for e in events))
+check("OCR 처리 시간(ms) 기록", "ocr_ms" in r.json["photos"][0])
+check("photo는 원래 파일 이름", [p["photo"] for p in r.json["photos"]] == ["a.jpg", "b.jpg"]
+      and events[0]["photos"] == ["a.jpg", "b.jpg"])
+V02_KEYS = {"type", "title", "date", "time", "end_date", "end_time", "items",
+            "source_conf", "warnings", "photos", "needs_check"}
+check("v0.2 키가 전부 있음", all(V02_KEYS <= set(e) for e in events))
+
+r = client.post("/api/scan", data={"photos": [(io.BytesIO(b"x"), "notice_two_col.jpg")]},
+                content_type="multipart/form-data")
+check("두 단 가짜 데이터도 처리", r.status_code == 200 and len(r.json["photos"][0]["lines"]) == 6)
+
+real_ocr = server.ocr
+server.ocr = lambda path: (_ for _ in ()).throw(ValueError("not an image"))
+r = client.post("/api/scan", data={"photos": [(io.BytesIO(b"x"), "broken.jpg")]},
+                content_type="multipart/form-data")
+check("읽을 수 없는 사진은 400 + error", r.status_code == 400 and "error" in r.json)
+server.ocr = real_ocr
+
+r = client.post("/api/scan", data={"photos": [(io.BytesIO(b"x"), "notice_blank.jpg")]},
+                content_type="multipart/form-data")
+check("글자 없는 사진은 빈 결과", r.status_code == 200 and r.json["results"] == []
+      and r.json["photos"][0]["lines"] == [])
+
+r = client.post("/api/scan", data={"photos": [(io.BytesIO(b"x"), "a.gif")]},
+                content_type="multipart/form-data")
+check("지원하지 않는 형식은 거절", r.status_code == 400)
+
+# 수락한 일정만 저장 (첫 번째 후보 + 날짜 없는 할 일 하나)
+first = dict(events[0])
+r = client.post("/api/events", json={"results": [first, {"title": "체육복 챙기기", "type": "todo"}]})
+check("저장", r.status_code == 201 and len(r.json) == 2)
+saved_id = r.json[0]["id"]
+check("나중에 추가될 칸(type)도 보관", r.json[1].get("type") == "todo")
+
+r = client.post("/api/events", json={"title": "", "date": "2026-12-04"})
+check("제목 없으면 거절", r.status_code == 400)
+r = client.post("/api/events", json={"title": "x", "date": "12월 4일"})
+check("날짜 형식 틀리면 거절", r.status_code == 400)
+
+r = client.get("/api/events?from=2026-12-01&to=2026-12-31")
+check("기간 조회 (날짜 없는 할 일도 함께)", any(e["title"] == "체육복 챙기기" for e in r.json))
+
+r = client.patch(f"/api/events/{saved_id}", json={"time": "10:00", "title": "체험학습"})
+check("수정", r.status_code == 200 and r.json["time"] == "10:00" and r.json["title"] == "체험학습")
+
+r = client.delete(f"/api/events/{saved_id}")
+check("삭제", r.status_code == 204)
+check("없는 일정 삭제는 404", client.delete(f"/api/events/{saved_id}").status_code == 404)
+
+print(f"\nAPI 테스트 → {'모두 통과 ✅' if fails == 0 else f'실패 {fails}개 ❌'}")
+raise SystemExit(1 if fails else 0)
