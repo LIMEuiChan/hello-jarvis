@@ -125,6 +125,14 @@ check("PATCH 잘못된 날짜·시간은 모두 400",
 r = client.patch(f"/api/events/{saved_id}", json={"end_date": "2026-12-05", "end_time": "17:00"})
 check("PATCH 올바른 끝 날짜·시간은 저장", r.status_code == 200 and r.json["end_time"] == "17:00")
 
+# PR #6 리뷰 후속: PATCH는 저장된 값과 합친 뒤 검사 (보낸 칸만 보면 놓침)
+r = client.patch(f"/api/events/{saved_id}", json={"end_date": "2026-12-01"})
+check("PATCH end_date만 저장된 date보다 앞으로 → 400", r.status_code == 400)
+r = client.patch(f"/api/events/{saved_id}", json={"date": "2026-12-09"})
+check("PATCH date만 저장된 end_date보다 뒤로 → 400", r.status_code == 400)
+check("거절된 PATCH는 저장 안 됨", client.get("/api/events").json and
+      any(e["id"] == saved_id and e["end_date"] == "2026-12-05" for e in client.get("/api/events").json))
+
 r = client.delete(f"/api/events/{saved_id}")
 check("삭제", r.status_code == 204)
 check("없는 일정 삭제는 404", client.delete(f"/api/events/{saved_id}").status_code == 404)
