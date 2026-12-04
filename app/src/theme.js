@@ -1,0 +1,63 @@
+import { StyleSheet } from 'react-native';
+
+export const C = {
+  navy: '#1F2A44',
+  amber: '#F5A623',
+  amberBg: '#FFF4E0',
+  bg: '#F6F7F9',
+  card: '#FFFFFF',
+  line: '#E3E6EB',
+  text: '#1B1F27',
+  sub: '#6B7280',
+  red: '#D64545',
+  green: '#2E9E5B',
+  todo: '#5B6CC9',
+};
+
+export const s = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: C.bg },
+  pad: { padding: 16 },
+  h1: { fontSize: 22, fontWeight: '700', color: C.text, marginBottom: 4 },
+  sub: { fontSize: 13, color: C.sub },
+  card: {
+    backgroundColor: C.card,
+    borderRadius: 12,
+    padding: 14,
+    marginBottom: 10,
+    borderWidth: 1,
+    borderColor: C.line,
+  },
+  row: { flexDirection: 'row', alignItems: 'center' },
+  btn: {
+    backgroundColor: C.navy,
+    borderRadius: 10,
+    paddingVertical: 14,
+    alignItems: 'center',
+    marginTop: 10,
+  },
+  btnText: { color: '#fff', fontSize: 16, fontWeight: '700' },
+  btnGhost: {
+    borderRadius: 10,
+    paddingVertical: 12,
+    alignItems: 'center',
+    marginTop: 10,
+    borderWidth: 1,
+    borderColor: C.navy,
+  },
+  btnGhostText: { color: C.navy, fontSize: 15, fontWeight: '600' },
+  input: {
+    borderWidth: 1,
+    borderColor: C.line,
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    fontSize: 15,
+    backgroundColor: '#fff',
+    color: C.text,
+  },
+  label: { fontSize: 12, color: C.sub, marginTop: 8, marginBottom: 4 },
+  banner: { backgroundColor: C.amberBg, padding: 10, borderRadius: 8, marginBottom: 12 },
+  bannerText: { color: '#8A5A00', fontSize: 13 },
+  error: { color: C.red, marginTop: 8 },
+  empty: { color: C.sub, textAlign: 'center', marginTop: 30 },
+});
