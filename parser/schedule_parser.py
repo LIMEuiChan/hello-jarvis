@@ -254,5 +254,5 @@ if __name__ == "__main__":
     sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "npu"))
     from ocr_fake import ocr
 
-    result = parse(ocr("samples/아무사진.jpg"), today=dt.date(2026, 11, 25))
+    result = parse(ocr(__file__), today=dt.date(2026, 11, 25))
     print(json.dumps(result, ensure_ascii=False, indent=2))
