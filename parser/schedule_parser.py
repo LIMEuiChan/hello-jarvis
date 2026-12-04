@@ -276,22 +276,77 @@ def _is_todo(text):
     return any(w in text for w in TODO_WORDS)
 
 
+def _box(line):
+    b = line.get("box")
+    return b if b and len(b) == 4 and b[2] > b[0] else None
+
+
+def _rows(lines):
+    """같은 높이(세로 가운데가 줄 높이 절반 안)에 있는 줄끼리 한 행으로 묶는다. 행 안은 왼쪽→오른쪽."""
+    rows = []
+    for ln in sorted(lines, key=lambda l: (_box(l)[1] + _box(l)[3]) / 2):
+        b = _box(ln)
+        mid, h = (b[1] + b[3]) / 2, b[3] - b[1]
+        if rows and abs(mid - rows[-1][0]) <= max(h, rows[-1][1]) / 2:
+            rows[-1][2].append(ln)
+        else:
+            rows.append([mid, h, [ln]])
+    return [sorted(r[2], key=lambda l: _box(l)[0]) for r in rows]
+
+
+def _cell_kind(text):
+    """표 칸 종류: when(날짜·시간만) / short(4글자 이하) / text"""
+    t = normalize(text)
+    d, _, d_spans, _ = find_date_range(t, dt.date.today())
+    tm, _, t_spans = find_time_range(t)
+    rest = re.sub(r"[^0-9A-Za-z가-힣]", "", _cut(t, d_spans + t_spans))
+    if (d or tm) and len(rest) <= 1:      # "(화)" 같은 요일 한 글자는 남아도 됨
+        return "when"
+    return "short" if len(rest) <= 4 else "text"
+
+
+def _is_table(rows, split):
+    """왼쪽·오른쪽 칸이 같은 행에 짝지어 있고, 짝지은 행 대부분에서 양쪽 칸 종류가 다르면 표.
+
+    두 단 안내문은 같은 높이에 줄이 있어도 양쪽이 비슷한 종류(날짜+제목 / 날짜+제목)고,
+    표는 한쪽이 날짜·시간·짧은 말(날짜 칸, 비고 칸)이고 다른 쪽이 긴 내용이다.
+    """
+    paired = differ = 0
+    for row in rows:
+        left = " ".join(l["text"] for l in row if _box(l)[2] <= split)
+        right = " ".join(l["text"] for l in row if _box(l)[0] >= split)
+        if left and right:
+            paired += 1
+            differ += _cell_kind(left) != _cell_kind(right)
+    return paired >= 2 and differ * 10 >= paired * 6
+
+
+def _merge_row(row):
+    """표의 한 행(칸 여러 개)을 글자 줄 하나로 합친다."""
+    if len(row) == 1:
+        return row[0]
+    bs = [_box(l) for l in row]
+    return {"text": " ".join(l.get("text", "") for l in row),
+            "box": [min(b[0] for b in bs), min(b[1] for b in bs), max(b[2] for b in bs), max(b[3] for b in bs)],
+            "conf": min(float(l.get("conf", 1.0)) for l in row)}
+
+
 def split_columns(lines):
-    """두 단 편집이면 box의 x 좌표로 단을 나눈다 (docs/interface.md v0.2).
+    """두 단 편집이면 box의 x 좌표로 단을 나눈다 (docs/interface.md v0.2, #7).
 
     ocr()는 위→아래, 같은 줄이면 왼쪽→오른쪽으로 주기 때문에 두 단 안내문은 왼쪽·오른쪽 줄이 번갈아 섞여 들어온다.
-    돌려주는 값: 줄 묶음 목록. [양쪽에 걸친 줄, 왼쪽 단, 오른쪽 단] 또는 한 단이면 [전체]
+    1. 단 경계 x를 찾는다 (경계 왼쪽에서 끝나는 줄·경계에서 시작하는 줄이 각각 2줄 이상,
+       경계를 가로지르는 줄은 3분의 1 이하)
+    2. 경계를 가로지르는 줄(제목, 본문 문단)을 구분선으로 보고, 그 사이 구간마다 따로 판단한다
+       - 양쪽에 2줄 이상 + 표가 아님 → 두 단: [왼쪽 단], [오른쪽 단]
+       - 표 → 같은 행 칸을 한 줄로 합쳐 한 단처럼 읽는다
+    3. 한 단으로 읽는 부분은 위→아래 순서 그대로 이어 붙인다 (문맥이 끊기지 않게)
+    돌려주는 값: 줄 묶음 목록. 한 단이면 [전체]
     """
-    def box(line):
-        b = line.get("box")
-        return b if b and len(b) == 4 and b[2] > b[0] else None
-
-    valid = [box(ln) for ln in lines if box(ln)]
+    valid = [_box(ln) for ln in lines if _box(ln)]
     if len(valid) < 4:
         return [lines]
 
-    # 단 경계 후보: 각 줄의 왼쪽 x. 경계 왼쪽에서 끝나는 줄과 경계에서 시작하는 줄이
-    # 각각 2줄 이상이고, 경계를 가로지르는 줄(큰 제목 등)이 3분의 1 이하면 두 단으로 본다
     best = None
     for split in sorted({b[0] for b in valid}):
         left = [b for b in valid if b[2] <= split]
@@ -303,20 +358,39 @@ def split_columns(lines):
                 best = (score, split)
     if best is None:
         return [lines]
-
     split = best[1]
-    full, left, right = [], [], []
-    for ln in lines:
-        b = box(ln)
-        if b is None:
-            full.append(ln)
-        elif b[2] <= split:
-            left.append(ln)
-        elif b[0] >= split:
-            right.append(ln)
+
+    groups, flow, segment = [], [], []   # flow: 한 단으로 이어 읽는 줄, segment: 구분선 사이 줄
+
+    def close_segment():
+        nonlocal flow
+        if not segment:
+            return
+        rows = _rows(segment)
+        left = [l for l in segment if _box(l)[2] <= split]
+        right = [l for l in segment if _box(l)[0] >= split]
+        if _is_table(rows, split):
+            flow += [_merge_row(r) for r in rows]
+        elif len(left) >= 2 and len(right) >= 2:
+            if flow:
+                groups.append(flow)
+            groups.extend([left, right])
+            flow = []
         else:
-            full.append(ln)      # 경계를 가로지르는 줄 (큰 제목 등)
-    return [g for g in (full, left, right) if g]
+            flow += segment
+        segment.clear()
+
+    for ln in lines:
+        b = _box(ln)
+        if b is None or (b[0] < split < b[2]):   # box 없음 / 경계를 가로지르는 줄 = 구분선
+            close_segment()
+            flow.append(ln)
+        else:
+            segment.append(ln)
+    close_segment()
+    if flow:
+        groups.append(flow)
+    return groups
 
 
 def _item(type_, title, date, time, end_date, end_time, items, conf, warnings):
