@@ -235,9 +235,52 @@ def test_v02():
     return fails
 
 
+def B(text, x1, y1, x2, conf=0.95):
+    """box가 있는 줄 (높이 28px)."""
+    return {"text": text, "box": [x1, y1, x2, y1 + 28], "conf": conf}
+
+
+# 한 단 안내문 안에 표(날짜 | 행사 | 비고)가 있는 경우 (#7, #15-1). 표 칸은 OCR에서 박스가 따로 나온다
+TABLE_NOTICE = [
+    B("가정통신문", 220, 20, 420),
+    B("12월 학교 행사 안내", 160, 70, 480),
+    B("이번 달 행사 일정을 아래와 같이 알려 드립니다.", 34, 120, 560),
+    B("날짜", 60, 170, 120), B("행사", 260, 170, 320), B("비고", 470, 170, 520),
+    B("12월 8일(화)", 40, 210, 170), B("성과공유회 전시회", 200, 210, 400), B("강당", 470, 210, 520),
+    B("12월 23일(수)", 40, 250, 175), B("겨울방학식", 200, 250, 330), B("실내화", 470, 250, 540),
+    B("12월 24일(목)", 40, 290, 175), B("겨울방학 시작", 200, 290, 360), B("-", 470, 290, 485),
+    B("참가 동의서는 12월 5일까지 제출해 주세요.", 34, 340, 560),
+]
+
+
+def test_table():
+    """#7: 한 단 안내문의 표 열을 두 단으로 나누지 않고, 같은 행 칸을 한 줄로 합친다."""
+    fails = 0
+    ev = parse(TABLE_NOTICE, TODAY)
+    events = [(e["date"], e["title"]) for e in ev if e["type"] == "event"]
+    fails += check("표: 일정 3개, 날짜와 행사 이름이 같은 행끼리 짝지어짐",
+                   len(events) == 3
+                   and events[0][0] == "2026-12-08" and events[0][1].startswith("성과공유회 전시회")
+                   and events[1][0] == "2026-12-23" and events[1][1].startswith("겨울방학식")
+                   and events[2][0] == "2026-12-24" and events[2][1].startswith("겨울방학 시작"))
+    fails += check("표: '(제목 없음)' 일정이 없음", all(e["title"] != "(제목 없음)" for e in ev))
+    fails += check("표: 아래 문장의 '동의서 제출'은 마감일 12-05 할 일",
+                   any(e["type"] == "todo" and e["date"] == "2026-12-05" for e in ev))
+
+    # 두 단은 그대로 두 단: 오른쪽 단 시작 x가 '-' 때문에 10~15px 흔들려도 (#7 의람 코멘트)
+    shaken = [dict(l) for l in FAKE_LINES_TWO_COL]
+    for l, dx in zip(shaken[1::2], (-12, 15, 0)):
+        l["box"] = [l["box"][0] + dx, l["box"][1], l["box"][2] + dx, l["box"][3]]
+    ev = parse(shaken, TODAY)
+    fails += check("두 단: 오른쪽 단 x가 흔들려도 일정 2개 + 준비물 제자리",
+                   [(e["title"], e["items"]) for e in ev]
+                   == [("성과공유회 전시회", ["작품 설명 카드"]), ("겨울방학식", ["실내화 가방"])])
+    return fails
+
+
 if __name__ == "__main__":
     total = 0
-    for fn in (test_dates, test_times, test_time_ranges, test_date_ranges, test_parse_scenarios, test_v02):
+    for fn in (test_dates, test_times, test_time_ranges, test_date_ranges, test_parse_scenarios, test_v02, test_table):
         try:
             f = fn()
         except Exception as e:  # 아직 없는 기능을 부르면 여기로 온다 (테스트를 먼저 넣었을 때)
