@@ -207,7 +207,7 @@ def _valid_time(v):
 
 
 def _check(ev, partial=False):
-    """잘못된 값이 있으면 오류 문장, 괜찮으면 None. partial=True는 PATCH (보낸 칸만 검사)."""
+    """잘못된 값이 있으면 오류 문장, 괜찮으면 None. partial=True는 PATCH에서 보낸 칸만 먼저 검사할 때."""
     if not isinstance(ev, dict):
         return "항목은 JSON 객체여야 합니다"
     if not partial or "title" in ev:
@@ -254,11 +254,17 @@ def add_events():
 @app.patch("/api/events/<int:event_id>")
 def edit_event(event_id):
     changes = request.get_json(silent=True) or {}
-    msg = _check(changes, partial=True)
+    msg = _check(changes, partial=True)  # 보낸 칸 자체가 이상한지 먼저
     if msg:
         return error(400, msg)
-    ev = store.update(event_id, changes)
-    return jsonify(ev) if ev else error(404, "없는 일정입니다")
+    old = store.get(event_id)
+    if old is None:
+        return error(404, "없는 일정입니다")
+    # 저장된 값과 합친 결과로 한 번 더 검사 (end_date만 보내서 date보다 앞서는 경우 등)
+    msg = _check({**old, **changes})
+    if msg:
+        return error(400, msg)
+    return jsonify(store.update(event_id, changes))
 
 
 @app.delete("/api/events/<int:event_id>")
