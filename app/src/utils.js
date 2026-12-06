@@ -89,3 +89,47 @@ export function validate(it) {
   if (sameDay && it.time && it.end_time && it.end_time < it.time) return '끝 시간이 시작 시간보다 빨라요';
   return null;
 }
+
+// ---------------------------------------------------------------------------
+// 올리기 전 사진 처리 계획 (PR #14 리뷰)
+// - 500만 화소 이하 JPEG·PNG는 원본 그대로 보낸다. 긴 변 기준으로 줄이면 세로로 긴 폰 캡처(1080×2520)의
+//   작은 글씨가 망가지고, 줄일 필요가 없어도 JPEG로 다시 저장하면 글씨가 흐려지기 때문
+// - 500만 화소를 넘으면 비율을 유지한 채 500만 화소 이하로 줄인다 (PNG는 PNG로, 나머지는 JPEG로 저장)
+// - HEIC 등 보드가 못 읽는 형식은 크기와 상관없이 JPEG로 바꾼다
+// 실제로 줄이고 저장하는 건 api.js(expo-image-manipulator). 여기는 계산만 해서 Expo 없이 테스트한다
+// ---------------------------------------------------------------------------
+export const MAX_PIXELS = 5000000;
+
+const KEEP_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png' };
+const EXT_TYPES = {
+  jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png',
+  heic: 'image/heic', heif: 'image/heif', webp: 'image/webp',
+};
+
+function imageType(asset) {
+  const m = (asset.mimeType || '').toLowerCase();
+  if (m) return m === 'image/jpg' ? 'image/jpeg' : m;
+  const ext = ((asset.fileName || asset.uri || '').match(/\.([a-z0-9]+)(?:\?.*)?$/i) || [])[1];
+  return EXT_TYPES[(ext || '').toLowerCase()] || '';
+}
+
+// 돌려주는 값: { resize: {width, height} | null, format: null(원본 그대로) | 'jpeg' | 'png', name, type }
+export function uploadPlan(asset, i = 0) {
+  const type = imageType(asset);
+  const original = asset.fileName || `photo_${i + 1}.${KEEP_TYPES[type] || 'jpg'}`;
+  const w = asset.width || 0;
+  const h = asset.height || 0;
+  const tooBig = w * h > MAX_PIXELS;
+
+  if (KEEP_TYPES[type] && !tooBig) {
+    return { resize: null, format: null, name: original, type };
+  }
+  const format = type === 'image/png' ? 'png' : 'jpeg';
+  const name = original.replace(/\.[^.]+$/, '') + (format === 'png' ? '.png' : '.jpg');
+  let resize = null;
+  if (tooBig) {
+    const s = Math.sqrt(MAX_PIXELS / (w * h));
+    resize = { width: Math.floor(w * s), height: Math.floor(h * s) };
+  }
+  return { resize, format, name, type: format === 'png' ? 'image/png' : 'image/jpeg' };
+}

@@ -3,11 +3,11 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
-import { needsCheck } from './utils';
+import { needsCheck, uploadPlan } from './utils';
 
-// 올리기 전에 긴 변을 이 크기로 줄인다. OCR은 어차피 작게 줄여서 보고(글자 찾기 640),
-// 폰 원본 사진(4000px, 수 MB)을 그대로 보내면 느리고 서버 40MB 제한에 걸릴 수 있다
-const MAX_SIDE = 2000; // 의람이 설명대로 폰 사진은 안내문이 화면 일부만 차지해서, 너무 줄이면 글자가 작아져 OCR이 틀려. 그래서 여유를 둠
+// 500만 화소를 넘어서 줄이거나 HEIC를 바꿔 저장할 때의 JPEG 품질.
+// 줄일 필요 없는 JPEG·PNG는 다시 저장하지 않고 원본 그대로 보낸다 (utils.js uploadPlan, PR #14 리뷰)
+const JPEG_QUALITY = 0.95;
 
 const KEY_URL = 'hj.serverUrl';
 const KEY_LOCAL = 'hj.localItems';
@@ -78,19 +78,20 @@ function normalizeResult(r) {
   };
 }
 
-// 사진을 줄여서 JPEG로 저장한다. 서버의 가짜 OCR이 파일 이름으로 결과를 고르기 때문에 원래 이름은 남긴다
+// 사진을 보낼 준비. 계획(줄일지, 무슨 형식으로 저장할지)은 utils.js uploadPlan()이 정한다.
+// 서버의 가짜 OCR이 파일 이름으로 결과를 고르기 때문에 원래 이름은 남긴다
 async function prepareUpload(asset, i) {
-  const original = asset.fileName || `photo_${i + 1}.jpg`;
-  const name = original.replace(/\.[^.]+$/, '') + '.jpg';
-  const w = asset.width || 0;
-  const h = asset.height || 0;
-  const ctx = ImageManipulator.manipulate(asset.uri);
-  if (Math.max(w, h) > MAX_SIDE) {
-    ctx.resize(w >= h ? { width: MAX_SIDE } : { height: MAX_SIDE });
+  const plan = uploadPlan(asset, i);
+  if (!plan.format) {
+    return { uri: asset.uri, name: plan.name, type: plan.type }; // 원본 그대로
   }
+  const ctx = ImageManipulator.manipulate(asset.uri);
+  if (plan.resize) ctx.resize(plan.resize);
   const image = await ctx.renderAsync();
-  const saved = await image.saveAsync({ compress: 0.8, format: SaveFormat.JPEG });
-  return { uri: saved.uri, name, type: 'image/jpeg' };
+  const saved = await image.saveAsync(
+    plan.format === 'png' ? { format: SaveFormat.PNG } : { compress: JPEG_QUALITY, format: SaveFormat.JPEG },
+  );
+  return { uri: saved.uri, name: plan.name, type: plan.type };
 }
 
 export async function scan(assets) {
