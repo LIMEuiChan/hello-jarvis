@@ -341,6 +341,11 @@ def _is_table(rows, split):
     return paired >= 2 and differ * 10 >= paired * 6
 
 
+def _has_date(lines):
+    """줄 가운데 날짜가 있는 줄이 하나라도 있는지."""
+    return any(find_date_range(normalize(l.get("text", "")), dt.date.today())[0] for l in lines)
+
+
 def _merge_row(row):
     """표의 한 행(칸 여러 개)을 글자 줄 하나로 합친다."""
     if len(row) == 1:
@@ -365,7 +370,7 @@ def split_columns(lines):
     1. 단 경계 x를 찾는다 (경계 왼쪽에서 끝나는 줄·경계에서 시작하는 줄이 각각 2줄 이상,
        경계를 가로지르는 줄은 3분의 1 이하)
     2. 경계를 가로지르는 줄(제목, 본문 문단)을 구분선으로 보고, 그 사이 구간마다 따로 판단한다
-       - 양쪽에 2줄 이상 + 표가 아님 → 두 단: [왼쪽 단], [오른쪽 단]
+       - 양쪽에 2줄 이상 + 양쪽 다 날짜 있는 줄이 있음 + 표가 아님 → 두 단: [왼쪽 단], [오른쪽 단]
        - 표 → 같은 행 칸을 한 줄로 합쳐 한 단처럼 읽는다
     3. 한 단으로 읽는 부분은 위→아래 순서 그대로 이어 붙인다 (문맥이 끊기지 않게)
     돌려주는 값: 줄 묶음 목록. 한 단이면 [전체]
@@ -398,7 +403,9 @@ def split_columns(lines):
         right = [l for l in segment if _box(l)[0] >= split]
         if _is_table(rows, split):
             flow += [_merge_row(r) for r in rows]
-        elif len(left) >= 2 and len(right) >= 2:
+        # 두 단 안내문은 양쪽 단에 각각 일정(날짜)이 있다. 한쪽에만 날짜가 있으면 표의 "비고" 칸이나
+        # 포스터의 강사 소개 칸이라, 나누면 준비물·날짜 줄이 일정과 다른 묶음으로 떨어진다 (#15)
+        elif len(left) >= 2 and len(right) >= 2 and _has_date(left) and _has_date(right):
             if flow:
                 groups.append(flow)
             groups.extend([left, right])
