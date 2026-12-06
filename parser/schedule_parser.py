@@ -266,7 +266,7 @@ def _cut(text, spans):
     return _clean_title(text)
 
 
-_NUMBERING = re.compile(r"^\s*(?:\d{1,2}|[가-하])\s*[.)]\s*")   # "1." "7)" "다." 같은 항목 번호
+_NUMBERING = re.compile(r"^\s*(?:\d{1,2}|[가나다라마바사아자차카타파하])\s*[.)]\s*")   # "1." "7)" "다." 같은 항목 번호 ([가-하]는 "강"까지 포함해서 안 씀)
 _SCHOOL_YEAR = re.compile(r"^\s*\d{4}\s*학년도\s*")
 
 
@@ -480,8 +480,12 @@ def _parse_group(lines, today):
                     last_event["time"], last_event["end_time"] = time, end_time
                     last_event["source_conf"] = round(min(last_event["source_conf"], conf), 2)
                 continue
-            # 날짜 없이 시간+내용만 있는 줄이 일정 아래에 오면 그 일정의 시간표(표의 한 행)로 보고 따로 만들지 않는다 (#15)
-            if time and title and last_event is not None and not _is_todo(text):
+            # 날짜 없이 시간+내용만 있는 줄이 일정 아래에 오고, 그 시간이 일정 시간 범위 안이면
+            # 그 일정의 시간표(표의 한 행)로 보고 따로 만들지 않는다 (#15).
+            # 범위 밖("학부모 설명회 19:00")이면 할 일로 남겨서 확인 화면에서 사람이 거른다 (PR #21 리뷰, #12)
+            if (time and title and last_event is not None and not _is_todo(text)
+                    and last_event["time"] and last_event["time"] <= time
+                    and (end_time or time) <= (last_event["end_time"] or last_event["time"])):
                 continue
             # type 규칙 1: 날짜가 없으면 todo. 다만 할 일 말도 시간도 없는 줄은
             # 머리말("가정통신문")이나 다음 줄의 제목 후보("현장체험학습 안내")로 본다
