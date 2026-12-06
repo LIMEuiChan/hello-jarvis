@@ -11,6 +11,7 @@ venv/
 *.pdiparams
 npu/models/
 npu/calibration/
+npu/convert/work/
 
 # 웹 업로드·결과물
 web/uploads/
@@ -21,3 +22,8 @@ web/data/
 .env
 !app/.env
 *.pem
+
+# 서버 업로드·DB
+server/uploads/
+server/data/
+*.db

@@ -1,18 +1,28 @@
-"""parse() 테스트 — pytest 없이 `python3 test_parse.py` 로 실행.
+"""parse() 테스트 — pytest 없이 `python parser/test_parse.py` 로 실행.
 
 새 날짜 표현을 못 읽으면: 여기에 케이스를 먼저 추가(실패 확인) → 규칙 수정 → 통과 확인.
 기준 날짜는 2026-11-25(수)로 고정한다.
+형식은 docs/interface.md v0.2.
 """
 
 import datetime as dt
+import os
+import sys
 
+import schedule_parser
 from schedule_parser import find_date, find_time, normalize, parse
+
+# v0.2에서 새로 생기는 함수. 파서를 고치기 전에 테스트만 먼저 돌려도 멈추지 않게 한다
+find_time_range = getattr(schedule_parser, "find_time_range", None)
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "npu"))
+from ocr_fake import FAKE_LINES, FAKE_LINES_TWO_COL  # noqa: E402
 
 TODAY = dt.date(2026, 11, 25)  # 수요일
 
 
-def L(text, conf=0.9):
-    return {"text": text, "box": [0, 0, 0, 0], "conf": conf}
+def L(text, conf=0.9, box=(0, 0, 0, 0)):
+    return {"text": text, "box": list(box), "conf": conf}
 
 
 # (입력 문장, 기대 날짜) — 날짜 표현 샘플 모음. B가 실제 사진에서 모은 표현을 계속 추가한다.
@@ -54,6 +64,29 @@ TIME_CASES = [
     ("12월 4일 행사", None),    # 시간 없음
 ]
 
+# v0.2: (입력, 기대 시작 시간, 기대 끝 시간)
+TIME_RANGE_CASES = [
+    ("10:00~17:00", "10:00", "17:00"),
+    ("10:00 ~ 17:00", "10:00", "17:00"),
+    ("14:00-16:00", "14:00", "16:00"),
+    ("10시부터 17시", "10:00", "17:00"),
+    ("10시~17시까지", "10:00", "17:00"),
+    ("오전 10시 ~ 오후 5시", "10:00", "17:00"),
+    ("오후 2시", "14:00", None),
+    ("12월 4일 행사", None, None),
+]
+
+# v0.2: (입력, 기대 시작 날짜, 기대 끝 날짜)
+DATE_RANGE_CASES = [
+    ("12월 4일~5일 수학여행", "2026-12-04", "2026-12-05"),
+    ("12월 4일 ~ 12월 5일 수학여행", "2026-12-04", "2026-12-05"),
+    ("12.4.~12.5. 수학여행", "2026-12-04", "2026-12-05"),
+    ("12월 4일(금)부터 5일(토)까지 수학여행", "2026-12-04", "2026-12-05"),
+    ("12월 30일~1월 2일 겨울캠프", "2026-12-30", "2027-01-02"),   # 해가 바뀌는 기간
+    ("12월 30일~2일 겨울캠프", "2026-12-30", "2027-01-02"),      # 끝에 월이 없으면 다음 달
+    ("12월 4일 체험학습", "2026-12-04", None),
+]
+
 
 def test_dates():
     fails = 0
@@ -73,6 +106,27 @@ def test_times():
         if got != want:
             fails += 1
             print(f"  [실패] 시간 '{text}': 기대 {want}, 결과 {got}")
+    return fails
+
+
+def test_time_ranges():
+    fails = 0
+    for text, want_start, want_end in TIME_RANGE_CASES:
+        start, end, _ = find_time_range(normalize(text))
+        if (start, end) != (want_start, want_end):
+            fails += 1
+            print(f"  [실패] 시간 범위 '{text}': 기대 {want_start}~{want_end}, 결과 {start}~{end}")
+    return fails
+
+
+def test_date_ranges():
+    fails = 0
+    for text, want_start, want_end in DATE_RANGE_CASES:
+        ev = parse([L(text)], TODAY)
+        got = (ev[0]["date"], ev[0]["end_date"]) if ev else (None, None)
+        if got != (want_start, want_end):
+            fails += 1
+            print(f"  [실패] 기간 '{text}': 기대 {want_start}~{want_end}, 결과 {got[0]}~{got[1]}")
     return fails
 
 
@@ -101,9 +155,10 @@ def test_parse_scenarios():
     ev = parse([L("12월 5일(금) 현장체험학습")], TODAY)
     fails += check("요일 불일치 경고", ev and any("요일 불일치" in w for w in ev[0]["warnings"]))
 
-    # 기간 표시
+    # 기간 표시 (v0.2: 끝 날짜를 end_date에 담고, "첫 날짜만 사용" 경고는 없음)
     ev = parse([L("12월 4일 ~ 12월 5일 수학여행")], TODAY)
-    fails += check("기간 → 첫날 + 경고", ev and ev[0]["date"] == "2026-12-04" and ev[0]["warnings"])
+    fails += check("기간 → date + end_date", ev and ev[0]["date"] == "2026-12-04"
+                   and ev[0]["end_date"] == "2026-12-05" and ev[0]["warnings"] == [])
     fails += check("기간 제목", ev and ev[0]["title"] == "수학여행")
     for text in ("12월 4일~5일 수학여행", "12.4.~12.5. 수학여행", "12월 4일(금)부터 5일(토)까지 수학여행"):
         ev = parse([L(text)], TODAY)
@@ -113,8 +168,8 @@ def test_parse_scenarios():
     ev = parse([L("준비물: 체육복"), L("12월 7일 체육대회")], TODAY)
     fails += check("먼저 나온 준비물", ev and ev[0]["items"] == ["체육복"])
 
-    # 날짜 없는 줄만 있으면 일정 없음
-    fails += check("날짜 없으면 빈 목록", parse([L("가정통신문"), L("학부모님께")], TODAY) == [])
+    # 할 일 말도 시간도 없는 날짜 없는 줄은 머리말로 보고 버린다
+    fails += check("머리말만 있으면 빈 목록", parse([L("가정통신문"), L("학부모님께")], TODAY) == [])
 
     # 영어 단어는 숫자 보정하지 않음
     fails += check("영어 단어 보존", normalize("School OL") == "School OL")
@@ -123,13 +178,75 @@ def test_parse_scenarios():
     return fails
 
 
+def test_v02():
+    """interface.md v0.2 규칙: type, 시간 범위, 붙는 줄, 두 단 편집, 출력 키."""
+    fails = 0
+    keys = ["type", "title", "date", "time", "end_date", "end_time", "items", "source_conf", "warnings"]
+
+    # 출력 키
+    ev = parse([L("12월 7일 체육대회")], TODAY)
+    fails += check("출력 키가 v0.2 순서 그대로", ev and list(ev[0].keys()) == keys)
+    fails += check("날짜 있고 할 일 말이 없으면 event", ev and ev[0]["type"] == "event")
+    fails += check("끝 날짜·끝 시간 없으면 null", ev and ev[0]["end_date"] is None and ev[0]["end_time"] is None)
+
+    # type 규칙 1: 날짜 없음 + 할 일 말 → todo
+    ev = parse([L("참가 동의서 회신")], TODAY)
+    fails += check("'참가 동의서 회신' → todo", len(ev) == 1 and ev[0]["type"] == "todo"
+                   and ev[0]["date"] is None and ev[0]["title"] == "참가 동의서 회신")
+
+    # type 규칙 1: 날짜 없음 + 시간 → todo (날짜는 확인 화면에서 사용자가 채움)
+    ev = parse([L("성과공유회 전시회 10시~17시")], TODAY)
+    fails += check("날짜 없는 일정 → todo + 시간 범위", len(ev) == 1 and ev[0]["type"] == "todo"
+                   and ev[0]["title"] == "성과공유회 전시회"
+                   and (ev[0]["time"], ev[0]["end_time"]) == ("10:00", "17:00"))
+
+    # type 규칙 2: 날짜가 있어도 할 일 말이 있으면 todo, date는 마감일
+    ev = parse([L("12월 5일까지 동의서 제출")], TODAY)
+    fails += check("'12월 5일까지 동의서 제출' → todo(마감일)", len(ev) == 1 and ev[0]["type"] == "todo"
+                   and ev[0]["date"] == "2026-12-05" and ev[0]["title"] == "동의서 제출")
+
+    # 시간 범위: 끝 시간이 제목에 남지 않는다
+    ev = parse([L("12월 8일 성과공유회 10:00~17:00")], TODAY)
+    fails += check("시간 범위 → time + end_time, 제목 깨끗", ev and ev[0]["title"] == "성과공유회"
+                   and (ev[0]["time"], ev[0]["end_time"]) == ("10:00", "17:00") and ev[0]["warnings"] == [])
+
+    # 붙는 줄: 시간만 있는 줄은 바로 위 event에 붙는다
+    ev = parse([L("12월 8일 성과공유회"), L("10:00~17:00", 0.8)], TODAY)
+    fails += check("시간만 있는 줄 → 위 일정에 붙음", len(ev) == 1
+                   and (ev[0]["time"], ev[0]["end_time"]) == ("10:00", "17:00") and ev[0]["source_conf"] == 0.8)
+
+    # 한 단 가짜 안내문 (npu/ocr_fake.FAKE_LINES)
+    ev = parse(FAKE_LINES, TODAY)
+    titles = [(e["type"], e["title"]) for e in ev]
+    fails += check("한 단: '참가 동의서 회신'이 todo로 나옴", ("todo", "참가 동의서 회신") in titles)
+    fails += check("한 단: 머리말 '가정통신문'은 항목이 아님", all(t != "가정통신문" for _, t in titles))
+
+    # 두 단 가짜 안내문 (npu/ocr_fake.FAKE_LINES_TWO_COL): 줄이 번갈아 섞여서 들어온다
+    ev = parse(FAKE_LINES_TWO_COL, TODAY)
+    fails += check("두 단: 일정 2개", len(ev) == 2)
+    if len(ev) == 2:
+        a, b = ev
+        fails += check("두 단 왼쪽: 성과공유회 12-08 10:00~17:00 + 작품 설명 카드",
+                       (a["title"], a["date"], a["time"], a["end_time"], a["items"])
+                       == ("성과공유회 전시회", "2026-12-08", "10:00", "17:00", ["작품 설명 카드"]))
+        fails += check("두 단 오른쪽: 겨울방학식 12-23 11:00 + 실내화 가방",
+                       (b["title"], b["date"], b["time"], b["items"])
+                       == ("겨울방학식", "2026-12-23", "11:00", ["실내화 가방"]))
+    return fails
+
+
 if __name__ == "__main__":
     total = 0
-    for fn in (test_dates, test_times, test_parse_scenarios):
-        f = fn()
+    for fn in (test_dates, test_times, test_time_ranges, test_date_ranges, test_parse_scenarios, test_v02):
+        try:
+            f = fn()
+        except Exception as e:  # 아직 없는 기능을 부르면 여기로 온다 (테스트를 먼저 넣었을 때)
+            print(f"  [오류] {fn.__name__}: {type(e).__name__}: {e}")
+            f = 1
         total += f
         print(f"{fn.__name__}: {'통과' if f == 0 else f'{f}개 실패'}")
-    n = len(DATE_CASES) + len(TIME_CASES)
-    print(f"\n날짜 {len(DATE_CASES)}개 + 시간 {len(TIME_CASES)}개 + 시나리오 테스트 → "
+    n = len(DATE_CASES) + len(TIME_CASES) + len(TIME_RANGE_CASES) + len(DATE_RANGE_CASES)
+    print(f"\n날짜 {len(DATE_CASES)}개 + 시간 {len(TIME_CASES)}개 + 시간 범위 {len(TIME_RANGE_CASES)}개"
+          f" + 기간 {len(DATE_RANGE_CASES)}개 + 시나리오·v0.2 테스트 → "
           f"{'모두 통과 ✅' if total == 0 else f'실패 {total}개 ❌'}")
     raise SystemExit(1 if total else 0)
