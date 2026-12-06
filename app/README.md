@@ -24,7 +24,17 @@ npx expo start         # QR을 폰의 Expo Go로 찍기
 
 - 설정에서 서버 주소를 **비워 두면 가짜 데이터 모드**: 서버 없이 폰 안에서만 동작 (화면 개발·시연 연습용)
 - 보드 서버는 노트북의 SSH 터널을 거쳐 붙는다: 폰 → `http://노트북IP:5050` → SSH 터널 → 보드 `server/app.py`
-- 서버 응답은 `results`/`events`, `photos`/`photo` 둘 다 받는다 (interface.md v0.2 확정 전후 호환)
+- 형식은 `docs/interface.md` v0.2.1 (3절 `POST /api/scan`, 3-1절 `/api/health`·`/api/events`)
+- 사진은 **500만 화소를 넘을 때만** 비율을 유지해 줄인다 (`expo-image-manipulator`). 500만 화소 이하 JPEG·PNG는 원본 그대로 보낸다 — 긴 변 기준으로 줄이거나 다시 JPEG로 저장하면 폰 캡처의 작은 글씨가 망가지기 때문 (PR #14 리뷰). HEIC 등 보드가 못 읽는 형식은 JPEG로 바꾼다. 원래 파일 이름은 남긴다
+- 사진 업로드는 React Native 원래 `fetch`를 쓴다 (`app/.env`의 `EXPO_PUBLIC_USE_RN_FETCH=1`). Expo SDK 58의 기본 `fetch`는 `{ uri, name, type }` 사진을 못 보내서 `Unsupported FormDataPart implementation`이 난다 (#18). `.env`를 바꾸면 `npx expo start -c`로 캐시를 지우고 다시 시작
+
+## 테스트
+
+```bash
+node app/test/utils.test.mjs   # 저장 전 검사·정렬 (Expo 없이, Node 22 이상)
+```
+
+저장 전 검사: 일정은 날짜 필수, 날짜는 실제 있는 날짜, 시간은 00:00~23:59, 끝 날짜 ≥ 시작 날짜, 같은 날이면 끝 시간 ≥ 시작 시간
 
 ## 코드 구조
 
@@ -32,6 +42,7 @@ npx expo start         # QR을 폰의 Expo Go로 찍기
 App.js                 아래 탭과 확인 화면 전환
 src/api.js             서버 요청 + 가짜 데이터 모드
 src/utils.js           날짜 표시, 정렬, 저장 전 검사 (interface.md v0.2 규칙)
+test/utils.test.mjs    utils.js 테스트
 src/theme.js           색과 공통 스타일
 src/screens/           ScanScreen, ReviewScreen, CalendarScreen, TodoScreen, SettingsScreen
 ```

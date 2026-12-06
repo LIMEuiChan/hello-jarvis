@@ -23,7 +23,7 @@ export default function ScanScreen({ onScanned, focused }) {
       Alert.alert('카메라 권한이 필요해요', '설정에서 카메라 권한을 허용해 주세요.');
       return;
     }
-    const r = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'], quality: 0.8 });
+    const r = await ImagePicker.launchCameraAsync({ mediaTypes: ['images'] });
     if (!r.canceled) addAssets(r.assets);
   }, []);
 
@@ -32,7 +32,6 @@ export default function ScanScreen({ onScanned, focused }) {
       mediaTypes: ['images'],
       allowsMultipleSelection: true,
       selectionLimit: 10,
-      quality: 0.8,
     });
     if (!r.canceled) addAssets(r.assets);
   }, []);
