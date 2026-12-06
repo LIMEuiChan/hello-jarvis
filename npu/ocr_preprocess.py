@@ -16,8 +16,12 @@ import numpy as np
 REC_HEIGHT = 48
 # 키는 그 폭이 덧대지 않고 담을 수 있는 최대 비율(폭/48). 120만 2.5라 비율 2.5~3 줄이 눌리지 않게 240으로 간다
 REC_WIDTH = {2.5: 120, 5: 240, 10: 480, 15: 720, 25: 1200, 35: 1680}
-# 1200·1680 모델은 8비트 양자화 뒤 글자를 많이 놓쳐서(#11) 비율 15가 넘는 줄은 잘라 읽는다
+# 1200·1680 모델은 8비트 양자화 뒤 글자를 많이 놓쳐서(#11) 긴 줄은 잘라 폭 720 이하로 읽는다
 MAX_RATIO = 15
+# 비율 15~17 줄은 자르지 않고, 가로를 최대 88%까지 줄여 폭 720에 넣는다 (#15).
+# 자르면 "2026. 12."의 점 뒤 빈칸에서 잘리기 쉽고, rec가 조각 끝의 점을 못 읽어 "202612."가 된다.
+# 가로를 이만큼 줄여도 시험 페이지·폰 사진의 오류율은 오르지 않았다.
+SPLIT_RATIO = 17
 
 
 def ratio_bucket(w, h):
@@ -44,18 +48,18 @@ def crop_quad(img, quad):
 SPACE_GAP = 0.35  # 자른 자리의 빈 열이 줄 높이의 이만큼 이상이면 띄어쓰기로 본다
 
 
-def split_line(line, max_ratio=MAX_RATIO):
-    """비율이 max_ratio를 넘는 줄을 글자 사이 빈틈에서 잘라 (조각, 앞에 띄어쓰기가 있는지) 목록으로 돌려준다.
+def split_line(line, max_ratio=MAX_RATIO, split_ratio=SPLIT_RATIO):
+    """비율이 split_ratio를 넘는 줄을 글자 사이 빈틈에서 잘라 (조각, 앞에 띄어쓰기가 있는지) 목록으로 돌려준다.
 
-    자를 자리는 이상적인 위치 ±20% 안에서 세로 잉크 합이 가장 작은 열(=글자 사이)로 고른다.
-    그래도 max_ratio를 넘는 조각은 다시 자른다.
+    조각 수는 조각마다 비율이 max_ratio 이하가 되게 정하고, 자를 자리는 이상적인 위치 ±20% 안에서
+    세로 잉크 합이 가장 작은 열(=글자 사이)로 고른다. 그래도 split_ratio를 넘는 조각은 다시 자른다.
     자른 자리는 대개 단어 사이라, 앞 조각 끝과 뒤 조각 시작에 걸친 띄어쓰기는 rec가 볼 수 없다.
     그래서 자른 자리의 빈 열 폭으로 띄어쓰기를 따로 판단한다.
     """
     h, w = line.shape[:2]
-    k = int(np.ceil(w / h / (max_ratio * 0.8)))
-    if k <= 1:
+    if w / h <= split_ratio:
         return [(line, False)]
+    k = int(np.ceil(w / h / max_ratio))
     ink = (255 - cv2.cvtColor(line, cv2.COLOR_BGR2GRAY).astype(np.float32)).sum(0)
     blank = ink <= ink.min() + 0.15 * (np.percentile(ink, 90) - ink.min())
     cuts, start, slack = [], 0, int(0.2 * w / k)
