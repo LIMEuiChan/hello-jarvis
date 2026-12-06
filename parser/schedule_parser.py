@@ -41,7 +41,7 @@ def normalize(text):
 # ---------------------------------------------------------------------------
 # 2) 날짜 찾기
 # ---------------------------------------------------------------------------
-_FULL_DATE = re.compile(r"(\d{4})\s*[년.\-/]\s*(\d{1,2})\s*[월.\-/]\s*(\d{1,2})\s*일?\.?")
+_FULL_DATE = re.compile(r"(\d{4})\s*[년.\-/,]\s*(\d{1,2})\s*[월.\-/]\s*(\d{1,2})\s*일?\.?")
 _KOR_DATE = re.compile(r"(\d{1,2})\s*월\s*(\d{1,2})\s*일")
 _DOT_DATE = re.compile(r"(?<![\d.:])(\d{1,2})\s*[./]\s*(\d{1,2})(?![\d:])\.?")
 _REL_WEEK = re.compile(r"(이번|다음|다다음)\s*주\s*([월화수목금토일])요일")
@@ -110,19 +110,19 @@ def find_date_range(text, today):
     warnings = []
     end = None
 
+    d = None
     m = _FULL_DATE.search(text)
     if m:
         d = _make_date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
-        if d:
-            return d, None, [m.span()], warnings
-
-    m = _KOR_DATE.search(text)
-    if not m:
-        m = _DOT_DATE.search(text)
-        if m and not (1 <= int(m.group(1)) <= 12 and 1 <= int(m.group(2)) <= 31):
-            m = None
+    if d is None:
+        m = _KOR_DATE.search(text)
+        if not m:
+            m = _DOT_DATE.search(text)
+            if m and not (1 <= int(m.group(1)) <= 12 and 1 <= int(m.group(2)) <= 31):
+                m = None
+        if m:
+            d = _guess_year(int(m.group(1)), int(m.group(2)), today)
     if m:
-        d = _guess_year(int(m.group(1)), int(m.group(2)), today)
         if d:
             spans = [m.span()]
             # 바로 뒤 "(금)" 같은 요일 표시를 확인
@@ -172,7 +172,7 @@ def find_date_range(text, today):
 # 3) 시간 찾기
 # ---------------------------------------------------------------------------
 _COLON_TIME = re.compile(r"(오전|오후)?\s*(\d{1,2})\s*:\s*(\d{2})")
-_KOR_TIME = re.compile(r"(오전|오후)?\s*(\d{1,2})\s*시\s*(?:(\d{1,2})\s*분|(반))?")
+_KOR_TIME = re.compile(r"(오전|오후)?\s*(\d{1,2})\s*시(?!간)\s*(?:(\d{1,2})\s*분|(반))?")
 
 
 _TIME_RANGE_SEP = re.compile(r"\s*(?:[~∼\-–]|부터)\s*")
@@ -237,7 +237,8 @@ def find_time_range(text):
 # ---------------------------------------------------------------------------
 # 4) 준비물 줄
 # ---------------------------------------------------------------------------
-_ITEMS_LABEL = re.compile(r"(준비\s*물|지참물|지참|챙길\s*것)\s*[:：]?\s*")
+_ITEMS_LABEL = re.compile(r"(준비\s*물|지참\s*물|지참(?=\s*[:：])|챙길\s*것)\s*[:：]?\s*")
+_BULLET = re.compile(r"^\s*[-·•▪◦*]\s*")  # 준비물 제목 줄 아래 목록의 머리표
 _ITEM_SPLIT = re.compile(r"\s*(?:,|，|、|·|/| 및 )\s*")
 
 
@@ -259,10 +260,29 @@ def _cut(text, spans):
     """날짜·시간이 있던 자리를 지우고 남은 글자를 제목 후보로 만든다."""
     for start, end in sorted(spans, reverse=True):
         text = text[:start] + " " + text[end:]
+    text = _WEEKDAY_PAREN.sub(" ", text)
     text = _LABELS.sub(" ", text)
     text = re.sub(r"[~∼]|부터|까지", " ", text)
-    text = re.sub(r"\s+", " ", text)
-    return text.strip(" -:·,.()[]")
+    return _clean_title(text)
+
+
+_NUMBERING = re.compile(r"^\s*(?:\d{1,2}|[가-하])\s*[.)]\s*")   # "1." "7)" "다." 같은 항목 번호
+_SCHOOL_YEAR = re.compile(r"^\s*\d{4}\s*학년도\s*")
+
+
+def _clean_title(text):
+    text = re.sub(r"\s+", " ", text).strip(" -:·,.()[]")
+    text = _NUMBERING.sub("", text)
+    text = _SCHOOL_YEAR.sub("", text)
+    text = text.strip(" -:·,.()[]")
+    # 한글이 하나도 없으면 OCR 잡음("L")이나 폰 상태 표시줄("SKT")로 본다
+    return text if re.search(r"[가-힣]", text) else ""
+
+
+def _is_sentence(text):
+    """인사말·안내 문장("...바랍니다.", "※ ...")은 제목 후보가 아니다."""
+    t = text.strip()
+    return t.startswith("※") or bool(re.search(r"(다|요|까|음|함|임)\s*[.?!]?$", t) and len(t) > 15)
 
 
 # ---------------------------------------------------------------------------
@@ -331,6 +351,13 @@ def _merge_row(row):
             "conf": min(float(l.get("conf", 1.0)) for l in row)}
 
 
+def _merge_flow(lines):
+    """한 단으로 읽는 줄들에서, 같은 높이에 나뉘어 나온 상자(시간 칸 + 내용 칸 등)를 한 줄로 합친다."""
+    if len(lines) < 2 or not all(_box(l) for l in lines):
+        return lines
+    return [_merge_row(r) for r in _rows(lines)]
+
+
 def split_columns(lines):
     """두 단 편집이면 box의 x 좌표로 단을 나눈다 (docs/interface.md v0.2, #7).
 
@@ -357,7 +384,7 @@ def split_columns(lines):
             if best is None or score > best[0]:
                 best = (score, split)
     if best is None:
-        return [lines]
+        return [_merge_flow(lines)]
     split = best[1]
 
     groups, flow, segment = [], [], []   # flow: 한 단으로 이어 읽는 줄, segment: 구분선 사이 줄
@@ -377,7 +404,7 @@ def split_columns(lines):
             groups.extend([left, right])
             flow = []
         else:
-            flow += segment
+            flow += _merge_flow(segment)
         segment.clear()
 
     for ln in lines:
@@ -414,6 +441,14 @@ def _parse_group(lines, today):
     pending_items = []      # 일정보다 먼저 나온 준비물 줄
     last_plain = None       # 날짜도 준비물도 없는 바로 앞 줄 (제목 후보)
     last_event = None       # 같은 단에서 가장 최근 event (붙는 줄이 여기 붙음)
+    item_list = False       # "4. 공통 준비물"처럼 제목만 있는 줄 다음이면, 아래 "-" 목록을 준비물로 받는다
+
+    def add_items(items, conf):
+        if last_event is not None:
+            last_event["items"].extend(items)
+            last_event["source_conf"] = round(min(last_event["source_conf"], conf), 2)
+        else:
+            pending_items.extend(items)
 
     for line in lines:
         text = normalize(line.get("text", ""))
@@ -421,14 +456,17 @@ def _parse_group(lines, today):
         if not text:
             continue
 
-        # 붙는 줄 1: "준비물:" 줄 → 바로 위 event에
+        # 붙는 줄 0: 준비물 제목 줄 아래의 "-" 목록 (#15-2)
+        if item_list and _BULLET.match(text):
+            add_items([x.strip(" .") for x in _ITEM_SPLIT.split(_BULLET.sub("", text)) if x.strip(" .")], conf)
+            continue
+        item_list = False
+
+        # 붙는 줄 1: "준비물:" 줄 → 바로 위 event에. 뒤에 아무것도 없으면 다음 "-" 줄들이 목록
         items = find_items(text)
         if items is not None:
-            if last_event is not None:
-                last_event["items"].extend(items)
-                last_event["source_conf"] = round(min(last_event["source_conf"], conf), 2)
-            else:
-                pending_items.extend(items)
+            add_items(items, conf)
+            item_list = not items
             continue
 
         date, end_date, date_spans, warnings = find_date_range(text, today)
@@ -442,20 +480,31 @@ def _parse_group(lines, today):
                     last_event["time"], last_event["end_time"] = time, end_time
                     last_event["source_conf"] = round(min(last_event["source_conf"], conf), 2)
                 continue
+            # 날짜 없이 시간+내용만 있는 줄이 일정 아래에 오면 그 일정의 시간표(표의 한 행)로 보고 따로 만들지 않는다 (#15)
+            if time and title and last_event is not None and not _is_todo(text):
+                continue
             # type 규칙 1: 날짜가 없으면 todo. 다만 할 일 말도 시간도 없는 줄은
             # 머리말("가정통신문")이나 다음 줄의 제목 후보("현장체험학습 안내")로 본다
             if title and (time or _is_todo(text)):
                 out.append(_item("todo", title, None, time, None, end_time, [], conf, warnings))
                 last_plain = None
                 continue
-            last_plain = (text, conf)
+            # 인사말·안내 문장은 제목 후보로 안 쓰고, 앞의 제목 후보를 그대로 둔다 (#15-4)
+            if not _is_sentence(text):
+                last_plain = (text, conf)
             continue
 
         used_conf = conf
+        # 제목이 "신청"·"제출"처럼 할 일 말 하나뿐이면 위 줄 제목을 앞에 붙인다 ("겨울 독서 교실" + "신청기간: ...")
+        if title in TODO_WORDS and last_plain:
+            title, used_conf = f"{_clean_title(last_plain[0])} {title}".strip(), min(conf, last_plain[1])
         if not title and last_plain:
-            title, used_conf = last_plain[0], min(conf, last_plain[1])
-            title = re.sub(r"\s*(안내|알림)$", "", title) or last_plain[0]
+            plain = _clean_title(last_plain[0])
+            title, used_conf = re.sub(r"\s*(안내|알림)$", "", plain) or plain, min(conf, last_plain[1])
         if not title:
+            # 제목 후보도 없이 날짜만 있는 줄 (맨 아래 발행일 "2026년 12월 4일" 등)은 일정으로 만들지 않는다 (#15-4)
+            if not time and not end_date:
+                continue
             title = "(제목 없음)"
             warnings.append("제목을 찾지 못함")
 
