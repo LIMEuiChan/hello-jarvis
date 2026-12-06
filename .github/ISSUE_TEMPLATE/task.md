@@ -1,5 +1,5 @@
 ---
-name: 작업
+name: 다음 작업
 about: 다음에 할 일, PR 리뷰에서 "나중에"로 넘긴 것
 title: "[작업] "
 labels: task
