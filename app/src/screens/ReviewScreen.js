@@ -1,6 +1,6 @@
 // 2. 확인 화면: 후보마다 수락 / 수정 / 거절 → 수락한 것만 저장
-import { useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, BackHandler, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { saveItems } from '../api';
 import { C, s } from '../theme';
 import { dateText, needsCheck, sortEvents, sortTodos, timeText, validate } from '../utils';
@@ -18,6 +18,27 @@ export default function ReviewScreen({ scan, onSaved, onCancel }) {
   const patch = (key, changes) => setList((prev) => prev.map((it) => (it._key === key ? { ...it, ...changes } : it)));
 
   const accepted = list.filter((it) => it._decision === 'accept');
+
+  // #23: Android 뒤로 가기·취소 버튼 → 바로 버리지 않고 한 번 묻는다.
+  // BackHandler가 없으면 RN 기본 동작(앱 종료)이 일어나서 분석 결과가 날아간다.
+  const askCancel = () => {
+    if (saving) return;
+    if (list.length === 0) return onCancel(); // 찾은 게 없으면 버릴 것도 없음
+    Alert.alert('분석 결과를 버릴까요?', '저장하지 않은 일정은 사라져요.', [
+      { text: '계속 확인', style: 'cancel' },
+      { text: '버리기', style: 'destructive', onPress: onCancel },
+    ]);
+  };
+  const askRef = useRef(askCancel);
+  askRef.current = askCancel; // 리스너는 한 번만 달고, 늘 최신 상태로 묻게
+
+  useEffect(() => {
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      askRef.current();
+      return true; // true = 우리가 처리했으니 앱을 닫지 마
+    });
+    return () => sub.remove(); // 확인 화면을 벗어나면 리스너도 뗀다 (다른 탭에선 기본 동작)
+  }, []);
 
   const save = async () => {
     for (const it of accepted) {
@@ -54,7 +75,7 @@ export default function ReviewScreen({ scan, onSaved, onCancel }) {
       </ScrollView>
 
       <View style={[s.row, { gap: 10, padding: 16, borderTopWidth: 1, borderColor: C.line, backgroundColor: '#fff' }]}>
-        <Pressable style={[s.btnGhost, { flex: 1, marginTop: 0 }]} onPress={onCancel}>
+        <Pressable style={[s.btnGhost, { flex: 1, marginTop: 0 }]} onPress={askCancel}>
           <Text style={s.btnGhostText}>취소</Text>
         </Pressable>
         <Pressable
