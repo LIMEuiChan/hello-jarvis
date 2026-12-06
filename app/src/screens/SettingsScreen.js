@@ -37,19 +37,19 @@ export default function SettingsScreen() {
     <ScrollView style={s.screen} contentContainerStyle={s.pad}>
       <Text style={s.h1}>설정</Text>
 
-      <Text style={s.label}>보드 서버 주소</Text>
+      <Text style={s.label}>서버 주소</Text>
       <TextInput
         style={s.input}
         value={url}
         onChangeText={setUrl}
-        placeholder="http://노트북IP:5050"
+        placeholder="http://서버를 띄운 PC 주소:5050"
         placeholderTextColor="#aaa"
         autoCapitalize="none"
         autoCorrect={false}
         keyboardType="url"
       />
       <Text style={[s.sub, { marginTop: 6 }]}>
-        비워 두면 가짜 데이터 모드예요. 보드 서버는 노트북의 SSH 터널을 거쳐 붙기 때문에, 폰과 같은 와이파이(또는 Tailscale)에 있는 노트북 주소를 넣어 주세요.
+        비워 두면 가짜 데이터 모드예요. 서버를 띄운 PC의 주소를 넣어 주세요. 보드(NPU)를 쓸 때는 보드로 SSH 터널을 연 PC 주소예요. 폰과 PC는 같은 와이파이(또는 Tailscale)에 있어야 해요.
       </Text>
 
       <View style={[s.row, { gap: 10 }]}>
