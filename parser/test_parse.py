@@ -361,9 +361,32 @@ def test_v03():
     return fails
 
 
+def test_real_columns():
+    """#15 원인 1: 한 단 문서를 두 단으로 쪼개지 않기 (npu/ocr_fake.FAKE_LINES_REAL1~5, 실제 자료 OCR을 바꾼 것).
+
+    표의 "비고" 칸이나 포스터의 강사 소개 칸에는 날짜가 없다. 양쪽 단에 날짜가 있어야 두 단으로 본다.
+    제목을 무엇으로 고르는지는 원인 2(제목 후보)라 여기서는 보지 않는다.
+    """
+    fails = 0
+    if not hasattr(ocr_fake, "FAKE_LINES_REAL1"):
+        return check("FAKE_LINES_REAL1~5가 npu/ocr_fake.py에 있음", False)
+
+    ev = [e for e in parse(ocr_fake.FAKE_LINES_REAL1, TODAY) if e["type"] == "event" and e["date"] == "2021-05-28"]
+    fails += check("REAL1 안내문: 5/28 일정이 하나 (09:00~14:00)",
+                   [(e["time"], e["end_time"]) for e in ev] == [("09:00", "14:00")])
+    fails += check("REAL1 안내문: 비고 칸 때문에 단이 갈리지 않아 '-' 준비물 목록이 일정에 붙음",
+                   bool(ev) and {"편안한 복장", "물", "음료수", "간식"} <= set(ev[0]["items"]))
+
+    ev = [e for e in parse(ocr_fake.FAKE_LINES_REAL4, TODAY) if e["type"] == "event"]
+    fails += check("REAL4 포스터: 강사 소개 칸 때문에 단이 갈리지 않아 12/3 14:00~15:30 일정이 남음",
+                   [(e["date"], e["time"], e["end_time"]) for e in ev] == [("2026-12-03", "14:00", "15:30")])
+    return fails
+
+
 if __name__ == "__main__":
     total = 0
-    for fn in (test_dates, test_times, test_time_ranges, test_date_ranges, test_parse_scenarios, test_v02, test_table, test_v03):
+    for fn in (test_dates, test_times, test_time_ranges, test_date_ranges, test_parse_scenarios, test_v02, test_table, test_v03,
+               test_real_columns):
         try:
             f = fn()
         except Exception as e:  # 아직 없는 기능을 부르면 여기로 온다 (테스트를 먼저 넣었을 때)
@@ -373,6 +396,6 @@ if __name__ == "__main__":
         print(f"{fn.__name__}: {'통과' if f == 0 else f'{f}개 실패'}")
     n = len(DATE_CASES) + len(TIME_CASES) + len(TIME_RANGE_CASES) + len(DATE_RANGE_CASES)
     print(f"\n날짜 {len(DATE_CASES)}개 + 시간 {len(TIME_CASES)}개 + 시간 범위 {len(TIME_RANGE_CASES)}개"
-          f" + 기간 {len(DATE_RANGE_CASES)}개 + 시나리오·v0.2·v0.3 테스트 → "
+          f" + 기간 {len(DATE_RANGE_CASES)}개 + 시나리오·v0.2·v0.3·실제 자료 테스트 → "
           f"{'모두 통과 ✅' if total == 0 else f'실패 {total}개 ❌'}")
     raise SystemExit(1 if total else 0)
