@@ -17,6 +17,7 @@ find_time_range = getattr(schedule_parser, "find_time_range", None)
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "npu"))
 from ocr_fake import FAKE_LINES, FAKE_LINES_TWO_COL  # noqa: E402
+import ocr_fake  # noqa: E402  FAKE_LINES_NOTICE는 #13에서 추가됨
 
 TODAY = dt.date(2026, 11, 25)  # 수요일
 
@@ -278,9 +279,72 @@ def test_table():
     return fails
 
 
+def test_v03():
+    """#15 파서 v0.3: 실제 가정통신문 OCR 결과에서 틀리던 것들 (의람 PR #10·#15 리뷰)."""
+    fails = 0
+    simple = lambda lines: [(e["type"], e["title"], e["date"], e["end_date"], e["time"], e["end_time"])
+                            for e in parse(lines, TODAY)]
+
+    # 1) 의람이 만든 실제 안내문 흉내 데이터 (npu/ocr_fake.FAKE_LINES_NOTICE)
+    #    사람이 읽으면: event "3학년 현장체험학습" 12/11 09:00~15:00 + 준비물 5개 / todo "참가 동의서 회신" 마감 12/8
+    notice = getattr(ocr_fake, "FAKE_LINES_NOTICE", [])
+    ev = parse(notice, TODAY)
+    fails += check("안내문: 결과는 일정 1개 + 할 일 1개뿐 (표의 시간표 줄·발행일은 따로 안 만듦)",
+                   [(e["type"], e["title"], e["date"]) for e in ev]
+                   == [("event", "3학년 현장체험학습", "2026-12-11"), ("todo", "참가 동의서 회신", "2026-12-08")])
+    fails += check("안내문: 일정 시간 09:00~15:00 (쉼표 날짜 '2026, 12. 11.' 읽기)",
+                   bool(ev) and (ev[0]["time"], ev[0]["end_time"]) == ("09:00", "15:00"))
+    fails += check("안내문: '준비물' 제목 줄 아래 '-' 목록이 준비물로",
+                   bool(ev) and ev[0]["items"] == ["도시락", "물병", "돗자리", "편안한 복장", "운동화(양말 착용)"])
+
+    # 2) 표 안 두 줄짜리 내용 칸 옆 시간 칸 (PR #13 의람 질문: 높이가 비슷한 상자끼리 순서가 바뀔 수 있음)
+    shuffled = [dict(l) for l in notice if l["text"] != "과학관 체험 활동"]
+    i = next((k for k, l in enumerate(shuffled) if l["text"] == "반별 순환"), 0)
+    shuffled[i:i] = [{"text": "과학관 체험", "box": [247, 580, 400, 602], "conf": 0.9},
+                     {"text": "활동", "box": [247, 603, 300, 625], "conf": 0.9}]
+    fails += check("표: 두 줄짜리 칸·순서 뒤바뀜이 있어도 결과가 같음",
+                   [(e["type"], e["title"]) for e in parse(shuffled, TODAY)]
+                   == [("event", "3학년 현장체험학습"), ("todo", "참가 동의서 회신")])
+
+    # 3) "1시간"은 시각이 아님
+    fails += check("'1시간'을 13:00으로 읽지 않음",
+                   simple([L("현장체험학습 12월 11일(금)"), L("귀가: 평소보다 1시간 늦음")])
+                   == [("event", "현장체험학습", "2026-12-11", None, None, None)])
+
+    # 4) 띄어쓰기 빠진 OCR: "까지참가" 안의 "지참"을 준비물로 읽지 않음 (#11 B 의견에서 발견)
+    r = simple([L("12월5일까지참가동의서제출")])
+    fails += check("'까지참가'의 '지참'을 준비물로 안 읽고 할 일로",
+                   len(r) == 1 and r[0][0] == "todo" and r[0][2] == "2026-12-05" and "동의서" in r[0][1])
+
+    # 5) 앞 번호·학년도·요일 찌꺼기는 제목에서 지움
+    fails += check("제목 앞 번호 '7.' 지움",
+                   simple([L("7.참가 동의서 회신: 12월 8일(화)까지")])[0][1:3] == ("참가 동의서 회신", "2026-12-08"))
+    fails += check("포스터: 항목 이름(일자·시간·장소)만 있는 줄은 위 큰 글씨를 제목으로, 요일 '목'은 제목 아님",
+                   simple([L("2026 겨울 독서 캠프"), L("일자: 2026.12.03.(목)"), L("시간: 14:00~16:00"), L("장소: 도서관")])
+                   == [("event", "2026 겨울 독서 캠프", "2026-12-03", None, "14:00", "16:00")])
+
+    # 6) 연도 있는 날짜의 기간 끝 날짜
+    r = simple([L("겨울 독서 교실"), L("신청기간: 2026. 12.1.(화)~12. 18.(수)")])
+    fails += check("'2026. 12.1.(화)~12. 18.(수)' → 12/1~12/18",
+                   len(r) == 1 and r[0][2:4] == ("2026-12-01", "2026-12-18"))
+    fails += check("제목이 '신청'뿐이면 위 줄 제목을 붙임 → '겨울 독서 교실 신청'", len(r) == 1 and r[0][1] == "겨울 독서 교실 신청")
+
+    # 7) 폰 캡처 맨 위 상태 표시줄, 한글 없는 한두 글자 잡음은 할 일이 아님
+    fails += check("상태 표시줄 'SKT 9:37'은 할 일이 아님",
+                   simple([L("SKT 9:37"), L("12월 18일(금) 현장체험학습")])
+                   == [("event", "현장체험학습", "2026-12-18", None, None, None)])
+
+    # 8) 발행일·인사말 문장이 제목을 가져가지 않음
+    fails += check("맨 아래 발행일이 위 문장을 제목으로 가져가지 않음",
+                   simple([L("현장체험학습 안내"), L("12월 11일(금) 09:00~15:00"),
+                           L("학부모님께서는 가정에서 지도해 주시기 바랍니다."), L("2026년 12월 4일"), L("햇살초등학교장")])
+                   == [("event", "현장체험학습", "2026-12-11", None, "09:00", "15:00")])
+    return fails
+
+
 if __name__ == "__main__":
     total = 0
-    for fn in (test_dates, test_times, test_time_ranges, test_date_ranges, test_parse_scenarios, test_v02, test_table):
+    for fn in (test_dates, test_times, test_time_ranges, test_date_ranges, test_parse_scenarios, test_v02, test_table, test_v03):
         try:
             f = fn()
         except Exception as e:  # 아직 없는 기능을 부르면 여기로 온다 (테스트를 먼저 넣었을 때)
@@ -290,6 +354,6 @@ if __name__ == "__main__":
         print(f"{fn.__name__}: {'통과' if f == 0 else f'{f}개 실패'}")
     n = len(DATE_CASES) + len(TIME_CASES) + len(TIME_RANGE_CASES) + len(DATE_RANGE_CASES)
     print(f"\n날짜 {len(DATE_CASES)}개 + 시간 {len(TIME_CASES)}개 + 시간 범위 {len(TIME_RANGE_CASES)}개"
-          f" + 기간 {len(DATE_RANGE_CASES)}개 + 시나리오·v0.2 테스트 → "
+          f" + 기간 {len(DATE_RANGE_CASES)}개 + 시나리오·v0.2·v0.3 테스트 → "
           f"{'모두 통과 ✅' if total == 0 else f'실패 {total}개 ❌'}")
     raise SystemExit(1 if total else 0)
