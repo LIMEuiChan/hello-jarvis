@@ -1,28 +1,36 @@
-# 찰칵캘린더 (Chalkak Calendar)
+# 헬로 자비스 (Hello Jarvis)
 
-일정표나 가정통신문 사진을 찍으면 **보드 NPU가 글자를 읽고**, 날짜·시간·준비물을 뽑아 **캘린더 파일(.ics)** 로 만들어 주는 웹 서비스.
+가정통신문이나 일정표 사진을 앱으로 올리면 **보드 NPU가 글자를 읽고**, 날짜·시간·준비물을 뽑아
+일정·할 일 후보로 보여 주는 Android 앱. 사용자가 후보마다 수락·수정·거절하면 보드 DB에 저장되어 앱 안 캘린더와 할 일 목록에 표시된다.
 
 - 수업: 기업실무(반도체) 기말 2인 팀 프로젝트
-- 하드웨어: Orange Pi 5 Plus + DEEPX DX-M1 NPU
-- 모델 변환: PC(WSL Ubuntu 22.04) + DX-COM 2.4.1
+- 하드웨어: PRISCHE V3 (RK3588) + DEEPX DX-M1 NPU (M.2), DX-RT 3.4.2
+- 모델 변환: PC(WSL Ubuntu 24.04) + DX-COM 2.4.1
 
 ## 전체 흐름
 
 ```
-[사진] → ocr(image)  ──글자 줄 목록──▶  parse(lines) ──일정 목록──▶ [웹 화면 / .ics 파일]
-          팀원 A (NPU)        docs/interface.md        팀원 B (해석·웹)
+[Android 앱] 사진 여러 장
+     │  POST /api/scan
+     ▼
+[보드 서버]  ocr(image) ──글자 줄 목록──▶ parse(lines) ──일정·할 일 후보──┐
+              팀원 A (NPU)    docs/interface.md    팀원 B (파서·서버)     │ JSON
+     ┌────────────────────────────────────────────────────────────────────┘
+     ▼
+[Android 앱] 수락 / 수정 / 거절 → 캘린더·할 일 (보드 DB에 저장)
 ```
+
+함수와 API의 입출력 약속은 `docs/interface.md`에 있다.
 
 ## 역할 분담
 
-| 구분 | 팀원 A: NPU·OCR 담당 | 팀원 B: 해석·저장·웹 담당 |
+| 구분 | 팀원 A: NPU·OCR 담당 | 팀원 B: 파서·서버·앱 담당 |
 |---|---|---|
-| 이름 | (입력) | (입력) |
-| GitHub | (입력) | (입력) |
-| 핵심 업무 | OCR 모델 ONNX 변환 → DX-COM → 보드 NPU 실행 | 날짜·시간·준비물 추출 규칙, .ics 생성, 웹 화면 |
-| 작업 장소 | PC(WSL Ubuntu) + 보드 | 보드(웹 서버) + PC(화면 개발) |
-| 결과물 | `ocr(image)` 함수, NPU 처리 시간 측정표 | `parse(lines)` 함수, 웹 페이지, .ics 파일 |
-| 테스트 데이터 | 다양한 사진(조명·각도·손글씨) | 날짜 표현 샘플 문장 |
+| GitHub | mur0327 | LIMEuiChan |
+| 핵심 업무 | 글자 찾기(det) 연동·한국어 글자 읽기(rec) 모델 DX-COM 변환 → 보드 NPU 실행 | 날짜·시간·준비물 추출 규칙, 보드 API 서버, Android 앱 화면 |
+| 작업 장소 | PC(WSL Ubuntu) + 보드 | PC(앱·서버 개발) + 보드(서버) |
+| 결과물 | `ocr(image)` 함수, NPU 처리 시간·정확도 측정 | `parse(lines)` 함수, `/api/scan` 서버, Android 앱 |
+| 테스트 데이터 | 실제 안내문 사진, 정답을 아는 시험 페이지 | 날짜 표현 샘플 문장, 가짜 OCR 데이터 |
 
 공통: 보드 환경 점검, 시연용 가상 가정통신문 촬영, 발표 자료, 매일 회의록.
 
@@ -36,31 +44,37 @@
 ## 폴더 구조
 
 ```
-chalkak-calendar/
-├── npu/        # A: OCR 모델 변환·실행 코드 (ocr_fake.py = 약속 형식의 가짜 데이터)
+hello-jarvis/
+├── app/        # B: Android 앱 (Expo)
+├── server/     # B: 보드 API 서버 (Flask, POST /api/scan)
 ├── parser/     # B: 날짜·일정 추출 규칙 (schedule_parser.py)
-├── web/        # B: 웹 화면 (Flask)
-├── samples/    # 공통: 테스트용 가상 일정표·가정통신문 사진
+├── npu/        # A: OCR (ocr_npu.py = 보드 NPU, ocr_fake.py = 약속 형식의 가짜 데이터)
 └── docs/
-    ├── interface.md        # 함수 입출력 약속
+    ├── interface.md        # 함수·API 입출력 약속
     ├── meetings/           # 날짜별 회의록
     ├── troubleshooting.md  # 문제 해결 기록
-    └── evidence/           # 협업 사진
+    └── evidence/           # 협업·결과 증거 사진
 ```
 
 ## 실행해 보기
 
-```bash
-# 웹 앱 (가짜 OCR로 전체 흐름 동작)
-python3 -m venv venv && source venv/bin/activate
-pip install -r web/requirements.txt
-python3 web/app.py                 # http://localhost:5000 (보드면 http://보드IP:5000)
+저장소 맨 위 폴더에서:
 
+```bash
 # 파서 테스트 (pip 설치 불필요)
-cd parser && python3 test_parse.py
+python parser/test_parse.py
+
+# 서버 (가짜 OCR로 전체 흐름 동작)
+pip install flask                  # 보드에서는 venv 안에서
+python server/test_api.py          # 서버를 켜지 않고 API 테스트
+python server/app.py               # http://127.0.0.1:5050
+
+# 앱 (폰의 Expo Go로 QR 찍기)
+cd app && npm install && npx expo start
 ```
 
-자세한 내용: 웹은 `web/README.md`, NPU는 `npu/README.md`
+보드 NPU로 진짜 OCR을 돌리려면 보드 `.venv`로 `OCR_BACKEND=npu .venv/bin/python server/app.py`. 보드 설정과 모델 준비는 `npu/README.md`.
+자세한 내용: 서버는 `server/README.md`, 앱은 `app/README.md`.
 
 ## Git 규칙
 
