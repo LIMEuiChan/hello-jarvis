@@ -19,4 +19,5 @@ web/data/
 
 # 비밀 정보
 .env
+!app/.env
 *.pem

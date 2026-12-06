@@ -26,6 +26,7 @@ npx expo start         # QR을 폰의 Expo Go로 찍기
 - 보드 서버는 노트북의 SSH 터널을 거쳐 붙는다: 폰 → `http://노트북IP:5050` → SSH 터널 → 보드 `server/app.py`
 - 형식은 `docs/interface.md` v0.2.1 (3절 `POST /api/scan`, 3-1절 `/api/health`·`/api/events`)
 - 사진은 **500만 화소를 넘을 때만** 비율을 유지해 줄인다 (`expo-image-manipulator`). 500만 화소 이하 JPEG·PNG는 원본 그대로 보낸다 — 긴 변 기준으로 줄이거나 다시 JPEG로 저장하면 폰 캡처의 작은 글씨가 망가지기 때문 (PR #14 리뷰). HEIC 등 보드가 못 읽는 형식은 JPEG로 바꾼다. 원래 파일 이름은 남긴다
+- 사진 업로드는 React Native 원래 `fetch`를 쓴다 (`app/.env`의 `EXPO_PUBLIC_USE_RN_FETCH=1`). Expo SDK 58의 기본 `fetch`는 `{ uri, name, type }` 사진을 못 보내서 `Unsupported FormDataPart implementation`이 난다 (#18). `.env`를 바꾸면 `npx expo start -c`로 캐시를 지우고 다시 시작
 
 ## 테스트
 
