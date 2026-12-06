@@ -1,7 +1,7 @@
 # server/ — 헬로 자비스 API 서버 (B 담당)
 
 Android 앱(Expo)이 사진을 보내면 `ocr()` → `parse()`를 거쳐 일정·할 일 후보를 돌려주고,
-사용자가 수락한 항목을 SQLite에 저장·조회하는 Flask 서버. 형식은 `docs/interface.md` v0.2를 따른다.
+사용자가 수락한 항목을 SQLite에 저장·조회하는 Flask 서버. 형식은 `docs/interface.md`를 따른다.
 
 ## 실행
 
@@ -23,6 +23,27 @@ python server/app.py              # http://127.0.0.1:5050, 가짜 OCR
 
 - Windows cmd: `set OCR_BACKEND=npu` 후 실행 / PowerShell: `$env:OCR_BACKEND="npu"`
 - 리눅스(보드): `OCR_BACKEND=npu python server/app.py`
+
+## 보드에서 진짜 OCR로 실행 (NPU)
+
+보드에는 새로 설치하지 않고, A가 만든 `~/hello-jarvis` 클론과 `.venv`(dx_engine·flask 설치됨, #9)를 같이 쓴다.
+
+```bash
+# 1) 노트북에서 SSH 터널을 붙여 보드 접속 (30초마다 신호를 보내 끊김을 빨리 알게)
+ssh -o ServerAliveInterval=30 -p <팀포트> -L 0.0.0.0:5050:localhost:5050 <아이디>@<보드주소>
+
+# 2) 보드에서: NPU 확인 → 최신 코드 → 서버
+dxrt-cli -s                                   # Device not found면 #8 (sudo modprobe dxrt_driver)
+cd ~/hello-jarvis && git pull
+OCR_BACKEND=npu .venv/bin/python server/app.py
+```
+
+- 확인: 노트북 `http://localhost:5050/api/health`, 폰 `http://노트북IP:5050/api/health` → `"ocr_backend": "npu"`
+- 앱 설정의 서버 주소: `http://노트북IP:5050` (노트북 IP는 `ipconfig`의 와이파이 IPv4. 와이파이마다 바뀜)
+- 폰·노트북은 같은 핫스팟에. 카페·학교 공용 와이파이는 기기끼리 통신을 막는다
+- **폰만 안 될 때**: 윈도우 "방화벽을 통해 앱 허용"에서 `ssh` 앞 체크박스와 개인·공용 확인. 처음 뜨는 방화벽 창을 그냥 닫으면 꺼진 채로 남는다
+- **`ssh: connect ... timed out`**: 보드나 회사 네트워크 문제. `Test-NetConnection <보드주소> -Port <팀포트>`로 우리 포트·다른 팀 포트를 비교하고, 다른 팀만 되면 강사님께 문의
+- 보드 없이 앱까지 확인하려면 PC에서 `HOST=0.0.0.0`으로 가짜 OCR 서버를 띄우고 앱 주소를 `http://PC IP:5050`으로
 
 ## API
 
@@ -60,11 +81,10 @@ python server/app.py              # http://127.0.0.1:5050, 가짜 OCR
 - 올린 사진은 OCR이 끝나면 지운다 (안내문에 개인정보가 있을 수 있음)
 - `ocr_backend`는 문서에 없는 추가 키 (앱 화면에 어느 OCR을 썼는지 보여 주는 용도)
 
-### 파서 v0.2 전 임시 장치
+### 빠진 키 채우기
 
-지금 파서(PR #2)는 v0.1 형식이라 `type`, `end_date`, `end_time`을 주지 않는다.
-서버의 `fill_v02()`가 빠진 키를 채워서(날짜 있으면 `event`, 없으면 `todo`) 앱은 항상 v0.2 형식을 받는다.
-파서가 v0.2 키를 주기 시작하면 그 값을 그대로 쓴다.
+파서는 v0.2부터 `type`, `end_date`, `end_time`을 준다(PR #10). 서버의 `fill_v02()`는 혹시 빠진 키가 있으면
+채워서(날짜 있으면 `event`, 없으면 `todo`) 앱이 항상 같은 형식을 받게 하는 안전장치로 남겨 둔다.
 
 ## 저장 구조
 
