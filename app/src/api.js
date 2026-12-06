@@ -1,11 +1,13 @@
-// 보드 서버와 주고받는 곳.
+// 보드 서버와 주고받는 곳. 형식은 docs/interface.md v0.2.1 (3절, 3-1절)
 // 설정에서 서버 주소를 비워 두면 "가짜 데이터 모드": 서버 없이 폰 안에서만 동작한다.
-//
-// 서버 응답은 interface.md v0.2 확정 전후 형식을 둘 다 받는다
-//   results 또는 events,  photos(목록) 또는 photo(하나)
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { needsCheck } from './utils';
+import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
+import { needsCheck, uploadPlan } from './utils';
+
+// 500만 화소를 넘어서 줄이거나 HEIC를 바꿔 저장할 때의 JPEG 품질.
+// 줄일 필요 없는 JPEG·PNG는 다시 저장하지 않고 원본 그대로 보낸다 (utils.js uploadPlan, PR #14 리뷰)
+const JPEG_QUALITY = 0.95;
 
 const KEY_URL = 'hj.serverUrl';
 const KEY_LOCAL = 'hj.localItems';
@@ -61,9 +63,8 @@ export async function health() {
 // 사진 → 일정·할 일 후보
 // ---------------------------------------------------------------------------
 function normalizeResult(r) {
-  const photos = r.photos || (r.photo ? [r.photo] : []);
   return {
-    type: r.type || (r.date ? 'event' : 'todo'),
+    type: r.type,
     title: r.title || '',
     date: r.date ?? null,
     time: r.time ?? null,
@@ -72,19 +73,34 @@ function normalizeResult(r) {
     items: r.items || [],
     source_conf: r.source_conf ?? 1,
     warnings: r.warnings || [],
-    photos,
+    photos: r.photos || [],
     needs_check: needsCheck(r),
   };
+}
+
+// 사진을 보낼 준비. 계획(줄일지, 무슨 형식으로 저장할지)은 utils.js uploadPlan()이 정한다.
+// 서버의 가짜 OCR이 파일 이름으로 결과를 고르기 때문에 원래 이름은 남긴다
+async function prepareUpload(asset, i) {
+  const plan = uploadPlan(asset, i);
+  if (!plan.format) {
+    return { uri: asset.uri, name: plan.name, type: plan.type }; // 원본 그대로
+  }
+  const ctx = ImageManipulator.manipulate(asset.uri);
+  if (plan.resize) ctx.resize(plan.resize);
+  const image = await ctx.renderAsync();
+  const saved = await image.saveAsync(
+    plan.format === 'png' ? { format: SaveFormat.PNG } : { compress: JPEG_QUALITY, format: SaveFormat.JPEG },
+  );
+  return { uri: saved.uri, name: plan.name, type: plan.type };
 }
 
 export async function scan(assets) {
   if (await isFakeMode()) return fakeScan(assets);
 
   const form = new FormData();
-  assets.forEach((a, i) => {
-    const name = a.fileName || `photo_${i + 1}.jpg`;
-    form.append('photos', { uri: a.uri, name, type: a.mimeType || 'image/jpeg' });
-  });
+  for (let i = 0; i < assets.length; i++) {
+    form.append('photos', await prepareUpload(assets[i], i));
+  }
   const data = await request('/api/scan', { method: 'POST', body: form, timeout: 120000 });
   const photoInfo = data.photos || [];
   return {
@@ -92,7 +108,7 @@ export async function scan(assets) {
     backend: data.ocr_backend || 'server',
     ocrMs: photoInfo.reduce((s, p) => s + (p.ocr_ms || 0), 0),
     photoCount: photoInfo.length || assets.length,
-    results: (data.results || data.events || []).map(normalizeResult),
+    results: (data.results || []).map(normalizeResult),
   };
 }
 
@@ -105,7 +121,7 @@ const clean = (it) => Object.fromEntries(Object.entries(it).filter(([k]) => !STR
 export async function listItems() {
   if (await isFakeMode()) return localList();
   const rows = await request('/api/events');
-  return rows.map((r) => ({ ...r, type: r.type || (r.date ? 'event' : 'todo') }));
+  return rows;
 }
 
 export async function saveItems(items) {
@@ -114,7 +130,7 @@ export async function saveItems(items) {
   return request('/api/events', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ events: body }),
+    body: JSON.stringify({ results: body }),
   });
 }
 

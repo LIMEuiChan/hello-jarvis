@@ -20,6 +20,7 @@ web/data/
 
 # 비밀 정보
 .env
+!app/.env
 *.pem
 
 # 서버 업로드·DB
