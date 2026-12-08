@@ -51,11 +51,13 @@ src/screens/           ScanScreen, ReviewScreen, CalendarScreen, TodoScreen, Set
 
 Expo Go 없이 폰에 "헬로 자비스" 앱을 따로 설치한다. 빌드는 Expo 클라우드(EAS)에서 한다.
 
+> **빌드는 의찬(LIMEuiChan)의 Expo 계정에서 한다.** EAS 프로젝트(`extra.eas.projectId`)가 그 계정에 묶여 있어서, 다른 팀원이 빌드하려면 Expo 프로젝트에 초대를 받아야 한다. 설치만 할 거면 빌드 링크로 받으면 된다.
+
 ```bash
 npm install -g eas-cli          # 처음 한 번
 eas login                       # 브라우저가 열림 (구글로 가입한 계정도 됨)
 cd app
-npx expo install expo-build-properties   # 처음 한 번
+npm install                     # expo-build-properties도 package.json에 들어 있다
 eas build -p android --profile preview   # 10~20분, 끝나면 설치 링크·QR이 나옴
 ```
 
