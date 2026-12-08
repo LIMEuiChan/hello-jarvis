@@ -11,7 +11,7 @@ import numpy as np
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ocr_preprocess import ctc_decode  # noqa: E402
 
-CHARS = ["<blank>", *"0123456789", *"BHhO", *":().~", "층", "총", " "]
+CHARS = ["<blank>", *"0123456789", *"BHhOxX", *":().~", "층", "총", " "]
 
 
 def probs(*steps):
@@ -55,6 +55,9 @@ def test_ctc_decode():
                    ctc_decode(text_of("1O.", {1: "0"}), CHARS)[0] == "10.")
     fails += check("앞에 숫자가 없으면 그대로 (B1층)", ctc_decode(text_of("B1층", {0: "8"}), CHARS)[0] == "B1층")
     fails += check("뒤가 숫자·':'·'.'이 아니면 그대로 (24H))", ctc_decode(text_of("24H)", {2: "8"}), CHARS)[0] == "24H)")
+    fails += check("곱하기 x는 그대로 (3x4, 2X2)",
+                   ctc_decode(text_of("3x4", {1: "8"}), CHARS)[0] == "3x4"
+                   and ctc_decode(text_of("2X2", {1: "8"}), CHARS)[0] == "2X2")
     fails += check("줄 끝 영문자는 그대로 (3h)", ctc_decode(text_of("3h", {1: "8"}), CHARS)[0] == "3h")
     return fails
 
