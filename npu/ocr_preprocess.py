@@ -121,18 +121,33 @@ def load_dict(path):
         return ["<blank>"] + f.read().splitlines() + [" "]
 
 
+_AFTER_DIGIT = set("0123456789:.")
+
+
 def ctc_decode(prob, chars):
     """칸마다 가장 높은 글자를 고르고, 같은 글자 연속은 하나로, 빈칸은 버린다.
+
+    앞이 숫자이고 뒤가 숫자·":"·"."인 자리에 영문자가 나오면, 그 칸에서 확률이 가장 높은 숫자로 바꾼다.
+    폰트에 따라 모델이 "18:00"의 8을 B로 확신하고 읽는다('B' 0.993, '8' 0.006, #32).
+    바꾼 글자의 확률은 고른 숫자의 확률이라 줄 conf가 그만큼 내려간다.
 
     돌려주는 값: (글자, 고른 글자들의 평균 확률)
     """
     idx, conf = prob.argmax(1), prob.max(1)
-    out, confs, prev = [], [], -1
-    for i, c in zip(idx, conf):
+    out, confs, steps, prev = [], [], [], -1
+    for t, (i, c) in enumerate(zip(idx, conf)):
         if i != prev and i != 0:
             out.append(chars[i])
             confs.append(float(c))
+            steps.append(t)
         prev = i
+
+    digits = None
+    for k in range(1, len(out) - 1):
+        if out[k].isascii() and out[k].isalpha() and out[k - 1].isdigit() and out[k + 1] in _AFTER_DIGIT:
+            digits = digits or [chars.index(d) for d in "0123456789"]
+            best = max(digits, key=lambda j: prob[steps[k], j])
+            out[k], confs[k] = chars[best], float(prob[steps[k], best])
     return "".join(out), (sum(confs) / len(confs) if confs else 0.0)
 
 
