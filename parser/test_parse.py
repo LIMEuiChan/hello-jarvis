@@ -383,10 +383,49 @@ def test_real_columns():
     return fails
 
 
+def test_v04():
+    """#15 원인 3: 날짜 줄 사이에 "시간+내용" 줄이 3줄 이상이면 시간표 → 항목을 안 만든다 (docs/interface.md v0.2.5)."""
+    import inspect
+    fails = 0
+    timed = lambda res: [(r["time"], r["title"]) for r in res if r["time"]]
+
+    # 위 일정 시간 범위 밖이어도 3줄 이상 이어지면 시간표 (일정 자체는 남음)
+    res = parse([L("12월 10일 겨울 캠프"), L("08:30~09:00 학교 집결"), L("09:00~12:00 눈썰매"),
+                 L("12:00~13:00 점심"), L("13:00~16:00 스키 강습")], TODAY)
+    fails += check("v0.4 시간표 4줄 → 일정 하나만 남음", [r["title"] for r in res] == ["겨울 캠프"])
+    # 위 일정이 없어도 3줄 이상이면 시간표
+    res = parse([L("오리엔테이션"), L("13:00~14:00 AI 트렌드"), L("14:00~15:00 실습"), L("15:00~16:00 회고")], TODAY)
+    fails += check("v0.4 날짜 없는 시간표 3줄 → 할 일 안 만듦", timed(res) == [])
+    # 2줄이면 예전 규칙 그대로 (할 일로 남겨서 사람이 거름)
+    res = parse([L("14:00 학부모 상담"), L("16:00 교사 회의")], TODAY)
+    fails += check("v0.4 시간 줄 2줄은 할 일로 남음", len(timed(res)) == 2)
+    # 할 일 말이 있는 줄은 세지 않고 할 일로 남김
+    res = parse([L("12월 10일 겨울 캠프"), L("09:00~12:00 눈썰매"), L("12:00~13:00 점심"),
+                 L("13:00~16:00 스키 강습"), L("18:00 참가 신청서 제출")], TODAY)
+    fails += check("v0.4 시간표 속 '제출' 줄은 할 일로 남음",
+                   [(r["type"], r["time"]) for r in res if r["type"] == "todo"] == [("todo", "18:00")])
+
+    # 실제 자료 (npu/ocr_fake.FAKE_LINES_REAL*)
+    if hasattr(ocr_fake, "FAKE_LINES_REAL5"):
+        fails += check("v0.4 REAL1 가정통신문: 시간표 행(08:40 집결, 14:00 귀가)이 할 일로 안 나옴",
+                       [r for r in parse(ocr_fake.FAKE_LINES_REAL1, TODAY) if r["type"] == "todo" and r["time"]] == [])
+        fails += check("v0.4 REAL3 강의 시간표: 시간 붙은 항목이 하나도 안 나옴",
+                       timed(parse(ocr_fake.FAKE_LINES_REAL3, TODAY)) == [])
+        fails += check("v0.4 REAL5 초대장: 1·2일차 시간표 행이 할 일로 안 나옴",
+                       [r for r in parse(ocr_fake.FAKE_LINES_REAL5, TODAY) if r["type"] == "todo" and r["time"]] == [])
+    else:
+        fails += check("FAKE_LINES_REAL1~5가 npu/ocr_fake.py에 있음", False)
+
+    # 두 단·표 판단도 parse()에 준 기준 날짜를 쓴다 (dt.date.today()를 직접 부르지 않음)
+    fails += check("v0.4 split_columns(lines, today)로 기준 날짜를 받음",
+                   "today" in inspect.signature(schedule_parser.split_columns).parameters)
+    return fails
+
+
 if __name__ == "__main__":
     total = 0
     for fn in (test_dates, test_times, test_time_ranges, test_date_ranges, test_parse_scenarios, test_v02, test_table, test_v03,
-               test_real_columns):
+               test_real_columns, test_v04):
         try:
             f = fn()
         except Exception as e:  # 아직 없는 기능을 부르면 여기로 온다 (테스트를 먼저 넣었을 때)
@@ -396,6 +435,6 @@ if __name__ == "__main__":
         print(f"{fn.__name__}: {'통과' if f == 0 else f'{f}개 실패'}")
     n = len(DATE_CASES) + len(TIME_CASES) + len(TIME_RANGE_CASES) + len(DATE_RANGE_CASES)
     print(f"\n날짜 {len(DATE_CASES)}개 + 시간 {len(TIME_CASES)}개 + 시간 범위 {len(TIME_RANGE_CASES)}개"
-          f" + 기간 {len(DATE_RANGE_CASES)}개 + 시나리오·v0.2·v0.3·실제 자료 테스트 → "
+          f" + 기간 {len(DATE_RANGE_CASES)}개 + 시나리오·v0.2·v0.3·실제 자료·v0.4 테스트 → "
           f"{'모두 통과 ✅' if total == 0 else f'실패 {total}개 ❌'}")
     raise SystemExit(1 if total else 0)
