@@ -47,6 +47,22 @@ src/theme.js           색과 공통 스타일
 src/screens/           ScanScreen, ReviewScreen, CalendarScreen, TodoScreen, SettingsScreen
 ```
 
-## APK 만들 때 (나중에)
+## APK 만들기 (#20)
 
-보드 서버가 `http://`라서 Android에서 막힐 수 있다. `expo-build-properties`로 `usesCleartextTraffic`을 켜야 한다.
+Expo Go 없이 폰에 "헬로 자비스" 앱을 따로 설치한다. 빌드는 Expo 클라우드(EAS)에서 한다.
+
+> **빌드는 의찬(LIMEuiChan)의 Expo 계정에서 한다.** EAS 프로젝트(`extra.eas.projectId`)가 그 계정에 묶여 있어서, 다른 팀원이 빌드하려면 Expo 프로젝트에 초대를 받아야 한다. 설치만 할 거면 빌드 링크로 받으면 된다.
+
+```bash
+npm install -g eas-cli          # 처음 한 번
+eas login                       # 브라우저가 열림 (구글로 가입한 계정도 됨)
+cd app
+npm install                     # expo-build-properties도 package.json에 들어 있다
+eas build -p android --profile preview   # 10~20분, 끝나면 설치 링크·QR이 나옴
+```
+
+- `eas.json`의 `preview` 프로필이 `.apk`를 만든다. 기본 `production`은 스토어용 `.aab`라 폰에 바로 못 깐다
+- `app.json`의 `android.package`(`com.hellojarvis.app`)는 앱의 고유 이름이다. 한 번 정하면 바꾸지 않는다
+- 보드 서버가 `http://`라서 Android 9 이상은 기본으로 막는다. `expo-build-properties`의 `usesCleartextTraffic: true`로 연다 (Expo Go는 개발용이라 원래 열려 있어서 몰랐던 차이)
+- `app/.env`(`EXPO_PUBLIC_USE_RN_FETCH=1`, #18)는 빌드할 때 앱에 들어간다
+- 처음 `eas build` 때 `eas init`이 프로젝트를 만들고 `app.json`에 `extra.eas.projectId`를 넣는다. 이건 커밋한다 (비밀 정보 아님)
