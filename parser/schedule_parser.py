@@ -314,10 +314,10 @@ def _rows(lines):
     return [sorted(r[2], key=lambda l: _box(l)[0]) for r in rows]
 
 
-def _cell_kind(text):
+def _cell_kind(text, today):
     """표 칸 종류: when(날짜·시간만) / short(4글자 이하) / text"""
     t = normalize(text)
-    d, _, d_spans, _ = find_date_range(t, dt.date.today())
+    d, _, d_spans, _ = find_date_range(t, today)
     tm, _, t_spans = find_time_range(t)
     rest = re.sub(r"[^0-9A-Za-z가-힣]", "", _cut(t, d_spans + t_spans))
     if (d or tm) and len(rest) <= 1:      # "(화)" 같은 요일 한 글자는 남아도 됨
@@ -325,7 +325,7 @@ def _cell_kind(text):
     return "short" if len(rest) <= 4 else "text"
 
 
-def _is_table(rows, split):
+def _is_table(rows, split, today):
     """왼쪽·오른쪽 칸이 같은 행에 짝지어 있고, 짝지은 행 대부분에서 양쪽 칸 종류가 다르면 표.
 
     두 단 안내문은 같은 높이에 줄이 있어도 양쪽이 비슷한 종류(날짜+제목 / 날짜+제목)고,
@@ -337,13 +337,13 @@ def _is_table(rows, split):
         right = " ".join(l["text"] for l in row if _box(l)[0] >= split)
         if left and right:
             paired += 1
-            differ += _cell_kind(left) != _cell_kind(right)
+            differ += _cell_kind(left, today) != _cell_kind(right, today)
     return paired >= 2 and differ * 10 >= paired * 6
 
 
-def _has_date(lines):
+def _has_date(lines, today):
     """줄 가운데 날짜가 있는 줄이 하나라도 있는지."""
-    return any(find_date_range(normalize(l.get("text", "")), dt.date.today())[0] for l in lines)
+    return any(find_date_range(normalize(l.get("text", "")), today)[0] for l in lines)
 
 
 def _merge_row(row):
@@ -363,7 +363,7 @@ def _merge_flow(lines):
     return [_merge_row(r) for r in _rows(lines)]
 
 
-def split_columns(lines):
+def split_columns(lines, today=None):
     """두 단 편집이면 box의 x 좌표로 단을 나눈다 (docs/interface.md v0.2, #7).
 
     ocr()는 위→아래, 같은 줄이면 왼쪽→오른쪽으로 주기 때문에 두 단 안내문은 왼쪽·오른쪽 줄이 번갈아 섞여 들어온다.
@@ -374,7 +374,9 @@ def split_columns(lines):
        - 표 → 같은 행 칸을 한 줄로 합쳐 한 단처럼 읽는다
     3. 한 단으로 읽는 부분은 위→아래 순서 그대로 이어 붙인다 (문맥이 끊기지 않게)
     돌려주는 값: 줄 묶음 목록. 한 단이면 [전체]
+    today: 날짜를 읽을 기준 날짜. parse()가 받은 값을 그대로 넘긴다 (v0.2.5)
     """
+    today = today or dt.date.today()
     valid = [_box(ln) for ln in lines if _box(ln)]
     if len(valid) < 4:
         return [lines]
@@ -401,11 +403,11 @@ def split_columns(lines):
         rows = _rows(segment)
         left = [l for l in segment if _box(l)[2] <= split]
         right = [l for l in segment if _box(l)[0] >= split]
-        if _is_table(rows, split):
+        if _is_table(rows, split, today):
             flow += [_merge_row(r) for r in rows]
         # 두 단 안내문은 양쪽 단에 각각 일정(날짜)이 있다. 한쪽에만 날짜가 있으면 표의 "비고" 칸이나
         # 포스터의 강사 소개 칸이라, 나누면 준비물·날짜 줄이 일정과 다른 묶음으로 떨어진다 (#15)
-        elif len(left) >= 2 and len(right) >= 2 and _has_date(left) and _has_date(right):
+        elif len(left) >= 2 and len(right) >= 2 and _has_date(left, today) and _has_date(right, today):
             if flow:
                 groups.append(flow)
             groups.extend([left, right])
@@ -442,6 +444,41 @@ def _item(type_, title, date, time, end_date, end_time, items, conf, warnings):
     }
 
 
+TIMETABLE_MIN = 3   # 날짜 줄 사이에 "시간+내용" 줄이 이만큼 있으면 시간표 (v0.2.5)
+
+
+def _timetable_lines(lines, today):
+    """시간표 줄 번호 모음 (#15 원인 3, docs/interface.md v0.2.5).
+
+    날짜만 있는 줄("2일차 11.27(금)" 같은 머리 줄) 사이(단의 처음·끝 포함)에서 날짜 없는 "시간+내용" 줄을 센다.
+    3줄 이상이면 행사 시간표(1일차 일정, 강의 시간표)로 보고 그 줄들은 항목을 만들지 않는다.
+    - 날짜와 시간이 같이 있는 줄은 덩어리를 끊지 않는다. 옆 칸의 큰 날짜 글자가 시간표 한 행에
+      합쳐져 들어오는 일이 있어서다 (REAL5 초대장). 그 줄 자체는 원래대로 일정이 된다
+    - 할 일 말("제출" 등)이 있는 줄은 세지 않는다 → 할 일로 남는다
+    """
+    marked, run = set(), []
+
+    def close():
+        if len(run) >= TIMETABLE_MIN:
+            marked.update(run)
+        run.clear()
+
+    for i, line in enumerate(lines):
+        text = normalize(line.get("text", ""))
+        if not text or find_items(text) is not None:
+            continue
+        date = find_date_range(text, today)[0]
+        time, _, spans = find_time_range(text)
+        if date:
+            if not time:
+                close()
+            continue
+        if time and _cut(text, spans) and not _is_todo(text):
+            run.append(i)
+    close()
+    return marked
+
+
 def _parse_group(lines, today):
     """한 단(또는 한 단짜리 안내문 전체)을 위에서 아래로 읽는다."""
     out = []
@@ -457,7 +494,10 @@ def _parse_group(lines, today):
         else:
             pending_items.extend(items)
 
-    for line in lines:
+    timetable = _timetable_lines(lines, today)
+    for i, line in enumerate(lines):
+        if i in timetable:      # 시간표 덩어리 (v0.2.5)
+            continue
         text = normalize(line.get("text", ""))
         conf = float(line.get("conf", 1.0))
         if not text:
@@ -536,7 +576,7 @@ def parse(lines, today=None):
     """ocr() 결과(글자 줄 목록)를 일정·할 일 목록으로 바꾼다. 형식: docs/interface.md v0.2"""
     today = today or dt.date.today()
     results = []
-    for group in split_columns(lines):
+    for group in split_columns(lines, today):
         results.extend(_parse_group(group, today))
     return results
 
