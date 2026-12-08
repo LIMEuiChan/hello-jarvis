@@ -289,7 +289,7 @@ def _is_sentence(text):
 # 6) parse — 전체 조립
 # ---------------------------------------------------------------------------
 # 할 일로 보는 말 (docs/interface.md v0.2 2절). "준비"는 "준비물:" 줄과, "까지"는 기간과 겹쳐서 넣지 않는다
-TODO_WORDS = ("제출", "회신", "신청", "납부", "반납", "챙기기", "가져오기")
+TODO_WORDS = ("제출", "회신", "신청", "접수", "납부", "반납", "챙기기", "가져오기")  # "접수": 포스터의 "접수기간" (PR #32 리뷰)
 
 
 def _is_todo(text):
@@ -445,6 +445,12 @@ def _item(type_, title, date, time, end_date, end_time, items, conf, warnings):
 
 
 TIMETABLE_MIN = 3   # 날짜 줄 사이에 "시간+내용" 줄이 이만큼 있으면 시간표 (v0.2.5)
+TIMETABLE_AFTER_END = 60   # 위 일정 끝보다 이만큼(분) 넘게 뒤에 시작하는 줄은 덩어리 안이어도 할 일로 남김 (PR #31 리뷰)
+
+
+def _minutes(hhmm):
+    h, m = hhmm.split(":")
+    return int(h) * 60 + int(m)
 
 
 def _timetable_lines(lines, today):
@@ -455,12 +461,18 @@ def _timetable_lines(lines, today):
     - 날짜와 시간이 같이 있는 줄은 덩어리를 끊지 않는다. 옆 칸의 큰 날짜 글자가 시간표 한 행에
       합쳐져 들어오는 일이 있어서다 (REAL5 초대장). 그 줄 자체는 원래대로 일정이 된다
     - 할 일 말("제출" 등)이 있는 줄은 세지 않는다 → 할 일로 남는다
+    - 덩어리 안이어도 위 일정(덩어리가 시작되기 전 마지막 날짜+시간 줄) 끝보다 1시간 넘게 뒤에 시작하는 줄은
+      표시하지 않는다 → 원래 규칙대로 할 일로 남는다 ("학부모 설명회 19:00"이 조용히 사라지지 않게, PR #31 리뷰).
+      위 일정에 끝 시간이 없으면 길이를 모르니 이 예외는 안 쓴다
     """
-    marked, run = set(), []
+    marked, run = set(), []   # run: (줄 번호, 시작 시간, 위 일정 끝 시간)
+    end_above = None          # 덩어리가 시작되기 전 마지막 일정의 끝 시간
 
     def close():
         if len(run) >= TIMETABLE_MIN:
-            marked.update(run)
+            for i, start, end in run:
+                if end is None or _minutes(start) <= _minutes(end) + TIMETABLE_AFTER_END:
+                    marked.add(i)
         run.clear()
 
     for i, line in enumerate(lines):
@@ -468,13 +480,16 @@ def _timetable_lines(lines, today):
         if not text or find_items(text) is not None:
             continue
         date = find_date_range(text, today)[0]
-        time, _, spans = find_time_range(text)
+        time, end_time, spans = find_time_range(text)
         if date:
             if not time:
                 close()
+                end_above = None
+            elif not run:
+                end_above = end_time   # 덩어리 앞의 일정. 덩어리 중간에 합쳐 들어온 날짜 줄(REAL5)은 기준으로 안 씀
             continue
         if time and _cut(text, spans) and not _is_todo(text):
-            run.append(i)
+            run.append((i, time, end_above))
     close()
     return marked
 
@@ -486,6 +501,7 @@ def _parse_group(lines, today):
     last_plain = None       # 날짜도 준비물도 없는 바로 앞 줄 (제목 후보)
     last_event = None       # 같은 단에서 가장 최근 event (붙는 줄이 여기 붙음)
     item_list = False       # "4. 공통 준비물"처럼 제목만 있는 줄 다음이면, 아래 "-" 목록을 준비물로 받는다
+    label = None            # 바로 앞 줄이 "접수기간"처럼 할 일 말 + 이름표뿐인 줄이면 그 할 일 말 (v0.2.5)
 
     def add_items(items, conf):
         if last_event is not None:
@@ -502,6 +518,7 @@ def _parse_group(lines, today):
         conf = float(line.get("conf", 1.0))
         if not text:
             continue
+        use_label, label = label, None   # 이름표는 바로 다음 줄에만 쓴다
 
         # 붙는 줄 0: 준비물 제목 줄 아래의 "-" 목록 (#15-2)
         if item_list and _BULLET.match(text):
@@ -534,6 +551,11 @@ def _parse_group(lines, today):
                     and last_event["time"] and last_event["time"] <= time
                     and (end_time or time) <= (last_event["end_time"] or last_event["time"])):
                 continue
+            # "접수기간"처럼 이름표를 빼면 할 일 말 하나만 남는 줄은 따로 만들지 않고, 날짜가 옆 칸(다음 줄)에 있는
+            # 포스터 모양으로 보고 다음 날짜 줄의 제목·종류(todo)로 쓴다 (REAL6, PR #32 리뷰)
+            if title in TODO_WORDS and not time:
+                label = title
+                continue
             # type 규칙 1: 날짜가 없으면 todo. 다만 할 일 말도 시간도 없는 줄은
             # 머리말("가정통신문")이나 다음 줄의 제목 후보("현장체험학습 안내")로 본다
             if title and (time or _is_todo(text)):
@@ -546,6 +568,8 @@ def _parse_group(lines, today):
             continue
 
         used_conf = conf
+        if not title and use_label:
+            title = use_label
         # 제목이 "신청"·"제출"처럼 할 일 말 하나뿐이면 위 줄 제목을 앞에 붙인다 ("겨울 독서 교실" + "신청기간: ...")
         if title in TODO_WORDS and last_plain:
             title, used_conf = f"{_clean_title(last_plain[0])} {title}".strip(), min(conf, last_plain[1])
@@ -560,7 +584,7 @@ def _parse_group(lines, today):
             warnings.append("제목을 찾지 못함")
 
         # type 규칙 2·3: 날짜가 있어도 할 일 말이 있으면 todo(date는 마감일), 나머지는 event
-        if _is_todo(text):
+        if _is_todo(text) or use_label:
             out.append(_item("todo", title, date, time, end_date, end_time, [], used_conf, warnings))
         else:
             ev = _item("event", title, date, time, end_date, end_time, pending_items, used_conf, warnings)
