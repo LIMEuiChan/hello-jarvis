@@ -3,7 +3,7 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
-import { needsCheck, uploadPlan } from './utils';
+import { needsCheck, uniqueNames, uploadPlan } from './utils';
 
 // 500만 화소를 넘어서 줄이거나 HEIC를 바꿔 저장할 때의 JPEG 품질.
 // 줄일 필요 없는 JPEG·PNG는 다시 저장하지 않고 원본 그대로 보낸다 (utils.js uploadPlan, PR #14 리뷰)
@@ -80,8 +80,8 @@ function normalizeResult(r) {
 
 // 사진을 보낼 준비. 계획(줄일지, 무슨 형식으로 저장할지)은 utils.js uploadPlan()이 정한다.
 // 서버의 가짜 OCR이 파일 이름으로 결과를 고르기 때문에 원래 이름은 남긴다
-async function prepareUpload(asset, i) {
-  const plan = uploadPlan(asset, i);
+async function prepareUpload(asset, i, name) {
+  const plan = { ...uploadPlan(asset, i), name }; // name: 겹치지 않게 고친 이름 (#23)
   if (!plan.format) {
     return { uri: asset.uri, name: plan.name, type: plan.type }; // 원본 그대로
   }
@@ -97,9 +97,10 @@ async function prepareUpload(asset, i) {
 export async function scan(assets) {
   if (await isFakeMode()) return fakeScan(assets);
 
+  const sent = sentPhotos(assets);
   const form = new FormData();
   for (let i = 0; i < assets.length; i++) {
-    form.append('photos', await prepareUpload(assets[i], i));
+    form.append('photos', await prepareUpload(assets[i], i, sent[i].name));
   }
   const data = await request('/api/scan', { method: 'POST', body: form, timeout: 120000 });
   const photoInfo = data.photos || [];
@@ -108,8 +109,15 @@ export async function scan(assets) {
     backend: data.ocr_backend || 'server',
     ocrMs: photoInfo.reduce((s, p) => s + (p.ocr_ms || 0), 0),
     photoCount: photoInfo.length || assets.length,
+    photos: sent,
     results: (data.results || []).map(normalizeResult),
   };
+}
+
+// #23: 보낸 사진 목록. 확인 화면에서 항목마다 원본 사진을 보여 줄 때 이름으로 찾는다 (utils.photosFor)
+function sentPhotos(assets) {
+  const names = uniqueNames(assets.map((a, i) => uploadPlan(a, i).name));
+  return assets.map((a, i) => ({ name: names[i], uri: a.uri, width: a.width, height: a.height }));
 }
 
 // ---------------------------------------------------------------------------
@@ -167,6 +175,7 @@ const FAKE_RESULTS = [
 ];
 
 function fakeScan(assets) {
+  const sent = sentPhotos(assets);
   return new Promise((resolve) =>
     setTimeout(
       () =>
@@ -175,7 +184,8 @@ function fakeScan(assets) {
           backend: 'fake (앱 안)',
           ocrMs: 0,
           photoCount: assets.length,
-          results: FAKE_RESULTS.map((r) => normalizeResult({ ...r, photos: ['가짜 사진'] })),
+          photos: sent,
+          results: FAKE_RESULTS.map((r) => normalizeResult({ ...r, photos: [sent[0]?.name || '가짜 사진'] })),
         }),
       700
     )

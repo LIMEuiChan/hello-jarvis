@@ -5,6 +5,9 @@ import * as utils from '../src/utils.js';
 const { covers, sortEvents, sortTodos, validate } = utils;
 // PR #14 리뷰: 아직 없는 함수여도 테스트가 멈추지 않고 '실패'로 나오게
 const uploadPlan = utils.uploadPlan || (() => ({}));
+// #23: 아직 없는 함수여도 '실패'로 나오게
+const uniqueNames = utils.uniqueNames || ((n) => n);
+const photosFor = utils.photosFor || (() => []);
 
 let fails = 0;
 const check = (name, cond) => {
@@ -68,6 +71,22 @@ const heicBig = uploadPlan({ uri: 'file:///h.heic', fileName: 'IMG_0003.heic', m
 check('큰 HEIC는 JPEG로 바꾸면서 줄임', heicBig.format === 'jpeg' && px(heicBig) <= 5000000);
 const noName = uploadPlan({ uri: 'file:///cache/abc', mimeType: 'image/jpeg', width: 800, height: 600 }, 2);
 check('이름이 없으면 photo_3.jpg', noName.name === 'photo_3.jpg' && noName.format === null);
+
+// #23 원본 사진 보기: 서버 결과의 photos(사진 이름)로 폰에 있는 원본을 찾는다
+check('같은 이름 사진 두 장이면 뒤 것에 _2를 붙여 보냄',
+  uniqueNames(['notice.jpg', 'notice.jpg', 'a.png']).join() === 'notice.jpg,notice_2.jpg,a.png');
+check('대소문자만 다른 이름도 겹친 걸로 봄', uniqueNames(['A.jpg', 'a.jpg']).join() === 'A.jpg,a_2.jpg');
+const sent = [
+  { name: 'notice.jpg', uri: 'file:///1' },
+  { name: 'notice_2.jpg', uri: 'file:///2' },
+  { name: 'poster.jpg', uri: 'file:///3' },
+];
+check('항목의 photos 이름으로 원본 사진을 찾음',
+  photosFor({ photos: ['poster.jpg'] }, sent).map((p) => p.uri).join() === 'file:///3');
+check('여러 사진에서 나온 항목은 사진 여러 장',
+  photosFor({ photos: ['notice_2.jpg', 'notice.jpg'] }, sent).map((p) => p.uri).join() === 'file:///2,file:///1');
+check('이름을 못 찾으면 빈 목록 (엉뚱한 사진을 보여 주지 않음)', photosFor({ photos: ['x.jpg'] }, sent).length === 0);
+check('사진이 한 장뿐이면 이름이 없어도 그 사진', photosFor({ photos: [] }, [sent[2]]).map((p) => p.uri).join() === 'file:///3');
 
 console.log(`\n앱 검사 테스트 → ${fails === 0 ? '모두 통과 ✅' : `실패 ${fails}개 ❌`}`);
 process.exit(fails ? 1 : 0);

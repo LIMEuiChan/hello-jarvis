@@ -133,3 +133,28 @@ export function uploadPlan(asset, i = 0) {
   }
   return { resize, format, name, type: format === 'png' ? 'image/png' : 'image/jpeg' };
 }
+
+// ---------------------------------------------------------------------------
+// #23 원본 사진 보기: 서버 결과의 photos(사진 이름)로 폰에 있는 원본 사진을 찾는다
+// ---------------------------------------------------------------------------
+
+// 같은 이름 사진이 두 장이면 서버 결과만 보고는 어느 사진인지 모르니, 보낼 때 이름을 겹치지 않게 한다
+export function uniqueNames(names) {
+  const used = new Set();
+  return names.map((n) => {
+    const dot = n.lastIndexOf('.');
+    const stem = dot > 0 ? n.slice(0, dot) : n;
+    const ext = dot > 0 ? n.slice(dot) : '';
+    let name = n;
+    for (let k = 2; used.has(name.toLowerCase()); k++) name = `${stem}_${k}${ext}`;
+    used.add(name.toLowerCase());
+    return name;
+  });
+}
+
+// 항목의 photos 이름 → 보낸 사진 [{ name, uri, width, height }]. 못 찾으면 빈 목록(엉뚱한 사진은 안 보여 줌)
+export function photosFor(item, sent) {
+  const found = (item.photos || []).map((n) => sent.find((p) => p.name === n)).filter(Boolean);
+  if (found.length) return found;
+  return sent.length === 1 ? [sent[0]] : [];
+}
