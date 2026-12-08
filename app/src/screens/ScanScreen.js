@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Alert, Image, Pressable, ScrollView, Text, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { isFakeMode, scan } from '../api';
+import PhotoViewer from '../components/PhotoViewer';
 import { C, s } from '../theme';
 
 export default function ScanScreen({ onScanned, focused }) {
@@ -10,6 +11,7 @@ export default function ScanScreen({ onScanned, focused }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [fake, setFake] = useState(true);
+  const [viewing, setViewing] = useState(null); // 크게 보는 사진 번호 (#23)
 
   useEffect(() => {
     if (focused) isFakeMode().then(setFake);
@@ -77,11 +79,20 @@ export default function ScanScreen({ onScanned, focused }) {
 
       {photos.length > 0 && (
         <View style={{ marginTop: 16 }}>
-          <Text style={s.label}>고른 사진 {photos.length}장 (눌러서 빼기)</Text>
+          <Text style={s.label}>고른 사진 {photos.length}장 · 눌러서 크게 보기 · ✕로 빼기</Text>
           <ScrollView horizontal>
             {photos.map((p, i) => (
-              <Pressable key={p.uri + i} onPress={() => setPhotos(photos.filter((_, j) => j !== i))}>
-                <Image source={{ uri: p.uri }} style={{ width: 90, height: 120, borderRadius: 8, marginRight: 8 }} />
+              // #23: 예전엔 사진을 누르면 바로 빠져서 다시 보려다 지우는 일이 있었다 → 누르면 크게, 빼기는 ✕만
+              <Pressable key={p.uri + i} onPress={() => setViewing(i)} style={{ marginRight: 8 }}>
+                <Image source={{ uri: p.uri }} style={{ width: 90, height: 120, borderRadius: 8 }} />
+                <Pressable
+                  onPress={() => setPhotos(photos.filter((_, j) => j !== i))}
+                  hitSlop={8}
+                  style={{ position: 'absolute', top: 4, right: 4, width: 24, height: 24, borderRadius: 12,
+                    backgroundColor: 'rgba(0,0,0,0.6)', alignItems: 'center', justifyContent: 'center' }}
+                >
+                  <Text style={{ color: '#fff', fontSize: 13, fontWeight: '800' }}>✕</Text>
+                </Pressable>
               </Pressable>
             ))}
           </ScrollView>
@@ -101,6 +112,8 @@ export default function ScanScreen({ onScanned, focused }) {
       </Pressable>
       {loading && <Text style={[s.sub, { textAlign: 'center', marginTop: 8 }]}>보드에서 글자를 읽는 중...</Text>}
       {!!error && <Text style={s.error}>{error}</Text>}
+
+      <PhotoViewer photos={photos} index={viewing} onClose={() => setViewing(null)} />
     </ScrollView>
   );
 }

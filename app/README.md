@@ -14,8 +14,8 @@ npx expo start         # QR을 폰의 Expo Go로 찍기
 
 | 탭 | 하는 일 |
 |---|---|
-| 불러오기 | 사진 찍기 / 갤러리에서 여러 장 고르기 → 분석하기 |
-| (확인) | 분석 결과마다 수락·수정·거절. 확신도 70% 미만이거나 경고가 있으면 주황색 "맞나요?" |
+| 불러오기 | 사진 찍기 / 갤러리에서 여러 장 고르기 → 분석하기. 고른 사진을 누르면 화면 가득 보기, 오른쪽 위 ✕로 빼기 (#23) |
+| (확인) | 분석 결과마다 수락·수정·거절. 확신도 70% 미만이거나 경고가 있으면 주황색 "맞나요?". 위에 분석한 원본 사진, 카드마다 그 항목이 나온 사진이 작게 있고 누르면 크게 (#23) |
 | 캘린더 | 월간 달력(일요일 시작), 날짜를 누르면 그날 일정. 길게 눌러 지우기 |
 | 할 일 | 눌러서 완료 표시, 길게 눌러 지우기. 마감일·시간·이름순 |
 | 설정 | 보드 서버 주소 입력과 연결 확인 |
@@ -26,6 +26,7 @@ npx expo start         # QR을 폰의 Expo Go로 찍기
 - 보드 서버는 노트북의 SSH 터널을 거쳐 붙는다: 폰 → `http://노트북IP:5050` → SSH 터널 → 보드 `server/app.py`
 - 형식은 `docs/interface.md` v0.2.1 (3절 `POST /api/scan`, 3-1절 `/api/health`·`/api/events`)
 - 사진은 **500만 화소를 넘을 때만** 비율을 유지해 줄인다 (`expo-image-manipulator`). 500만 화소 이하 JPEG·PNG는 원본 그대로 보낸다 — 긴 변 기준으로 줄이거나 다시 JPEG로 저장하면 폰 캡처의 작은 글씨가 망가지기 때문 (PR #14 리뷰). HEIC 등 보드가 못 읽는 형식은 JPEG로 바꾼다. 원래 파일 이름은 남긴다
+- 원본 사진 보기(#23): 서버 결과의 `results[].photos`(사진 이름)로 폰에 있는 원본을 찾는다 (`utils.photosFor`). 같은 이름 사진 두 장은 보낼 때 뒤 것에 `_2`를 붙인다 (`utils.uniqueNames`). 사진은 폰에만 있고 서버에는 이름만 간다
 - 사진 업로드는 React Native 원래 `fetch`를 쓴다 (`app/.env`의 `EXPO_PUBLIC_USE_RN_FETCH=1`). Expo SDK 58의 기본 `fetch`는 `{ uri, name, type }` 사진을 못 보내서 `Unsupported FormDataPart implementation`이 난다 (#18). `.env`를 바꾸면 `npx expo start -c`로 캐시를 지우고 다시 시작
 
 ## 테스트
@@ -45,6 +46,7 @@ src/utils.js           날짜 표시, 정렬, 저장 전 검사 (interface.md v0
 test/utils.test.mjs    utils.js 테스트
 src/theme.js           색과 공통 스타일
 src/screens/           ScanScreen, ReviewScreen, CalendarScreen, TodoScreen, SettingsScreen
+src/components/        PhotoViewer (사진 화면 가득 보기 · 옆으로 넘기기 · 핀치줌 · 두 번 탭 확대, #23)
 ```
 
 ## APK 만들기 (#20)

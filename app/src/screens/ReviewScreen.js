@@ -1,9 +1,10 @@
 // 2. 확인 화면: 후보마다 수락 / 수정 / 거절 → 수락한 것만 저장
 import { useEffect, useRef, useState } from 'react';
-import { ActivityIndicator, Alert, BackHandler, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, BackHandler, Image, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 import { saveItems } from '../api';
+import PhotoViewer from '../components/PhotoViewer';
 import { C, s } from '../theme';
-import { dateText, needsCheck, sortEvents, sortTodos, timeText, validate } from '../utils';
+import { dateText, needsCheck, photosFor, sortEvents, sortTodos, timeText, validate } from '../utils';
 
 function toKeyed(results) {
   const events = sortEvents(results.filter((r) => r.type === 'event'));
@@ -14,6 +15,9 @@ function toKeyed(results) {
 export default function ReviewScreen({ scan, onSaved, onCancel }) {
   const [list, setList] = useState(() => toKeyed(scan.results));
   const [saving, setSaving] = useState(false);
+  const sent = scan.photos || []; // 보낸 원본 사진 (#23)
+  const [viewing, setViewing] = useState(null); // 크게 보는 사진 번호
+  const openPhoto = (p) => setViewing(Math.max(0, sent.indexOf(p)));
 
   const patch = (key, changes) => setList((prev) => prev.map((it) => (it._key === key ? { ...it, ...changes } : it)));
 
@@ -68,11 +72,25 @@ export default function ReviewScreen({ scan, onSaved, onCancel }) {
           사진 {scan.photoCount}장 · {list.length}개 찾음
           {scan.ocrMs ? ` · OCR ${Math.round(scan.ocrMs)}ms` : ''} · {scan.backend}
         </Text>
+        {sent.length > 0 && (
+          // #23: 분석한 원본 사진. 눌러서 크게 보면서 아래 결과가 맞는지 비교한다
+          <ScrollView horizontal style={{ marginBottom: 12 }} contentContainerStyle={{ gap: 8 }}>
+            {sent.map((p, i) => (
+              <Pressable key={p.uri + i} onPress={() => setViewing(i)}>
+                <Image source={{ uri: p.uri }} style={{ width: 120, height: 160, borderRadius: 10, backgroundColor: C.line }} />
+                <Text style={{ position: 'absolute', left: 8, bottom: 6, color: '#fff', fontWeight: '700',
+                  textShadowColor: '#000', textShadowRadius: 3 }}>{sent.length > 1 ? `사진 ${i + 1}` : '원본 보기'}</Text>
+              </Pressable>
+            ))}
+          </ScrollView>
+        )}
         {list.length === 0 && <Text style={s.empty}>사진에서 일정을 찾지 못했어요.</Text>}
         {list.map((it) => (
-          <ItemCard key={it._key} it={it} onPatch={(c) => patch(it._key, c)} />
+          <ItemCard key={it._key} it={it} onPatch={(c) => patch(it._key, c)} sources={photosFor(it, sent)} sent={sent} onPhoto={openPhoto} />
         ))}
       </ScrollView>
+
+      <PhotoViewer photos={sent} index={viewing} onClose={() => setViewing(null)} />
 
       <View style={[s.row, { gap: 10, padding: 16, borderTopWidth: 1, borderColor: C.line, backgroundColor: '#fff' }]}>
         <Pressable style={[s.btnGhost, { flex: 1, marginTop: 0 }]} onPress={askCancel}>
@@ -90,7 +108,7 @@ export default function ReviewScreen({ scan, onSaved, onCancel }) {
   );
 }
 
-function ItemCard({ it, onPatch }) {
+function ItemCard({ it, onPatch, sources = [], sent = [], onPhoto }) {
   const check = needsCheck(it);
   const rejected = it._decision === 'reject';
   const isEvent = it.type === 'event';
@@ -111,10 +129,25 @@ function ItemCard({ it, onPatch }) {
         <Text style={s.sub}>확신도 {Math.round((it.source_conf ?? 1) * 100)}%</Text>
       </View>
 
-      <Text style={{ fontSize: 17, fontWeight: '700', marginTop: 8, color: C.text }}>{it.title || '(제목 없음)'}</Text>
-      <Text style={{ color: C.text, marginTop: 2 }}>
-        {dateText(it)} · {timeText(it)}
-      </Text>
+      <View style={[s.row, { alignItems: 'flex-start', gap: 10, marginTop: 8 }]}>
+        <View style={{ flex: 1 }}>
+          <Text style={{ fontSize: 17, fontWeight: '700', color: C.text }}>{it.title || '(제목 없음)'}</Text>
+          <Text style={{ color: C.text, marginTop: 2 }}>
+            {dateText(it)} · {timeText(it)}
+          </Text>
+        </View>
+        {sources.length > 0 && (
+          // #23: 이 항목이 나온 사진. 누르면 크게
+          <Pressable onPress={() => onPhoto(sources[0])} style={{ alignItems: 'center' }}>
+            <Image source={{ uri: sources[0].uri }} style={{ width: 54, height: 72, borderRadius: 6, backgroundColor: C.line }} />
+            <Text style={[s.sub, { fontSize: 11, marginTop: 2 }]}>
+              {sources.length > 1
+                ? `사진 ${sources.length}장`
+                : sent.length > 1 ? `사진 ${sent.indexOf(sources[0]) + 1}` : '원본'}
+            </Text>
+          </Pressable>
+        )}
+      </View>
       {it.items?.length > 0 && <Text style={s.sub}>준비물: {it.items.join(', ')}</Text>}
       {it.warnings?.map((w, i) => (
         <Text key={i} style={{ color: '#8A5A00', fontSize: 13, marginTop: 2 }}>
